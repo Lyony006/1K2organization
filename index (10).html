@@ -1462,43 +1462,12 @@
         const DEV_TEACHERS_REGISTRY_CODE = "dev teachers";
         const DEV_ROSTER_COMMAND_CODE = "dev roster";
         const MAX_CONFESSIONS_PER_STUDENT = 4;
-        const MAX_DEVICES_PER_STUDENT = 3;
+        const MAX_DEVICES_PER_STUDENT = 4;
         const DEV_CONFESSIONS_COMMAND_CODE = "dev confessions";
         const MAX_CONFESSION_WORDS = 35;
 
         // Fallback seed list used ONLY if Supabase `students` table has not been seeded yet
         const FALLBACK_AUTHORIZED_STUDENTS = [
-            { student_id: "1392510", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Adolfo", full_name: "Adolfo, James Kharl A.", nickname: "Master James", role: "student", group_label: "" },
-            { student_id: "1391137", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Akiatan", full_name: "Akiatan, Samantha Nicole V.", nickname: "Ms. Samantha", role: "student", group_label: "" },
-            { student_id: "1395454", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Almencion", full_name: "Almencion, Yya B.", nickname: "Ms. Yya", role: "student", group_label: "" },
-            { student_id: "1391200", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Bancale", full_name: "Bancale, Jaylord D.", nickname: "Mr. Jaylord", role: "student", group_label: "" },
-            { student_id: "1391367", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Bihag", full_name: "Bihag, Madonna M.", nickname: "Ms. Madonna", role: "student", group_label: "" },
-            { student_id: "1391634", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Caga-anan", full_name: "Caga-anan, Ronjay Miguel H.", nickname: "Master Ronjay", role: "student", group_label: "" },
-            { student_id: "1391257", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Compuesto", full_name: "Compuesto, Michelle Ann G.", nickname: "Ms. Michelle", role: "student", group_label: "" },
-            { student_id: "1391590", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Moreno", full_name: "Moreno, Vince Josh U.", nickname: "Mr. Josh", role: "student", group_label: "" },
-            { student_id: "1388623", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Pairez", full_name: "Pairez, Yhoda Lyony Y.", nickname: "Master Lyony", role: "mayor", group_label: "Developer" },
-            { student_id: "1393427", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Cañete", full_name: "Cañete, Joanna Westly", nickname: "Ms. Joanna", role: "student", group_label: "" },
-            { student_id: "1390800", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Cañazares", full_name: "Cañazares, Nicolas M.", nickname: "Mr. Nicolas", role: "student", group_label: "" },
-            { student_id: "1391392", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Caratao", full_name: "Caratao, Ada Roshlyn B.", nickname: "Ms. Ada", role: "student", group_label: "" },
-            { student_id: "1392379", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Cavan", full_name: "Cavan, Jett Louie E.", nickname: "Mr. Jett Louie", role: "student", group_label: "" },
-            { student_id: "1391124", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Enriquez", full_name: "Enriquez, Neil Andrei V.", nickname: "Master Andrei", role: "student", group_label: "" },
-            { student_id: "1391268", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Gabutan", full_name: "Gabutan, Ayisha C.", nickname: "Ms. Ayisha", role: "student", group_label: "" },
-            { student_id: "1391242", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Holiva", full_name: "Holiva, Princess Ella T.", nickname: "Ms. Ella", role: "student", group_label: "" },
-            { student_id: "1391123", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Lagahit", full_name: "Lagahit, Jan Gyle U.", nickname: "Mr. Jan Gyle", role: "student", group_label: "" },
-            { student_id: "1391359", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Lazareno", full_name: "Lazareno, Pearl Angelah R.", nickname: "Ms. Lazareno", role: "student", group_label: "" },
-            { student_id: "1391132", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Martinez", full_name: "Martinez, Ray A.", nickname: "Mr. Barry", role: "student", group_label: "" },
-            { student_id: "1391821", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Pineda", full_name: "Pineda, Marc Russel R.", nickname: "Mr. Pineda", role: "student", group_label: "" },
-            { student_id: "1392567", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Portolaso", full_name: "Portolaso, Gian Dave C.", nickname: "Mr. Gian", role: "student", group_label: "" },
-            { student_id: "1392080", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Ragasajo", full_name: "Ragasajo, John Rainier O.", nickname: "Master Rainier", role: "student", group_label: "" },
-            { student_id: "1370261", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Requioma", full_name: "Requioma, Niño Raymond B.", nickname: "Mr. Raymond", role: "student", group_label: "" },
-            { student_id: "1391840", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Tamparong", full_name: "Tamparong, Nikko A.", nickname: "Mr. Nikko", role: "student", group_label: "" },
-            { student_id: "1391136", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Yatong", full_name: "Yatong, Shiela Marie L.", nickname: "Cadet Shiela", role: "student", group_label: "" },
-            { student_id: "1392366", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Arribato", full_name: "Arribato, Althea C.", nickname: "Ms. Althea", role: "student", group_label: "" },
-            { student_id: "1391428", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Booc", full_name: "Booc, Jhon Dave M.", nickname: "Mr. Jhon Dave", role: "student", group_label: "" },
-            { student_id: "1391276", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Cantillas", full_name: "Cantillas, Cedric Stephan M.", nickname: "Mr. Cedric", role: "student", group_label: "" },
-            { student_id: "1391814", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Lapasaran", full_name: "Lapasaran, Shaan H.", nickname: "Mr. Shaan", role: "student", group_label: "" },
-            { student_id: "1391273", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Pananganan", full_name: "Pananganan, Christy Jean", nickname: "Mayor Christy", role: "mayor", group_label: "Class Mayor" },
-            { student_id: "1391125", section_code: "BTVTED-1K2", school_name: "Cebu Technological University - Main", last_name: "Vale", full_name: "Vale, Diana Rose B.", nickname: "Ms. Diana", role: "student", group_label: "" }
         ];
 
         // --- APPLICATION STATE ---
