@@ -1491,10 +1491,14 @@
         let cachedAllSubmissions = [];
         let cachedDeviceBindings = [];
         let cachedOneTimeCodes = [];
+        const unlockedChatbotQuizPins = new Set();
         let realTimeSubscription = null;
         let currentExamSession = null;
         let examStrikes = 0;
         let activeExamTimestampForTracker = null;
+        let examTrackerArmedAt = 0;
+        let lastStrikeTimestamp = 0;
+        let strikeAlertInProgress = false;
         let activeExamTimers = {};
         let activeQuestionTimers = {};
         let activeQuizRuntimeState = null;
@@ -1677,6 +1681,22 @@
             return false;
         }
 
+        function isTeacherGatedQuiz(exam, meta = null) {
+            const parsed = meta || parseExamMetadata(exam);
+            return Boolean(parsed.pin) || parsed.creatorRole === 'teacher';
+        }
+
+        function isQuizUnlockedViaChatbot(exam, meta = null, extraCode = '') {
+            const parsed = meta || parseExamMetadata(exam);
+            if (!parsed.pin) return false;
+            const targetPin = parsed.pin.toLowerCase();
+            if (extraCode && String(extraCode).trim().toLowerCase() === targetPin) return true;
+            if (currentExamSession && currentExamSession.providedAccessCode && String(currentExamSession.providedAccessCode).trim().toLowerCase() === targetPin) {
+                return true;
+            }
+            return unlockedChatbotQuizPins.has(targetPin);
+        }
+
         async function fetchTeachersList() {
             try {
                 const { data, error } = await supabaseClient
@@ -1741,7 +1761,6 @@
                 console.warn("Supabase student lookup fallback:", e);
             }
 
-            // Also search separate `teachers` table
             try {
                 const { data: tData, error: tErr } = await supabaseClient
                     .from('teachers')
@@ -1797,7 +1816,6 @@
                 console.warn("Supabase student lookup fallback:", e);
             }
 
-            // Check separate `teachers` table as well
             try {
                 const { data: tData, error: tErr } = await supabaseClient
                     .from('teachers')
@@ -1879,11 +1897,7 @@
             const link = buildInviteMagicLink(codeString);
             try {
                 await navigator.clipboard.writeText(link);
-                alert(`Magic Invite Link copied!
-
-${link}
-
-Send this link to the Class Mayor or Teacher for 1-click registration.`);
+                alert(`Magic Invite Link copied!\n\n${link}\n\nSend this link to the Class Mayor or Teacher for 1-click registration.`);
             } catch (e) {
                 prompt("Copy this Magic Invite Link:", link);
             }
@@ -2386,9 +2400,7 @@ Send this link to the Class Mayor or Teacher for 1-click registration.`);
             if (isIncognito) {
                 return {
                     allowed: false,
-                    reason: `🚫 Private / Incognito browsing is disabled to ${actionLabel}.
-
-Please open this website in your regular (non-Incognito) browser window.`
+                    reason: `🚫 Private / Incognito browsing is disabled to ${actionLabel}.\n\nPlease open this website in your regular (non-Incognito) browser window.`
                 };
             }
 
@@ -2398,23 +2410,14 @@ Please open this website in your regular (non-Incognito) browser window.`
             if (existingDeviceOwner && isDeviceBindingBlocked(existingDeviceOwner)) {
                 return {
                     allowed: false,
-                    reason: `THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA
-
-Registered Owner: ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})
-
-This specific device is disabled from entering quizzes or posting confessions. Contact the Developer if you believe this is a mistake.`
+                    reason: `THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA\n\nRegistered Owner: ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})\n\nThis specific device is disabled from entering quizzes or posting confessions. Contact the Developer if you believe this is a mistake.`
                 };
             }
 
             if (existingDeviceOwner && String(existingDeviceOwner.author) !== String(matchedStudent.student_id)) {
                 return {
                     allowed: false,
-                    reason: `DEVICE BOUNDED TO ANOTHER USER
-
-This physical device is already registered to:
-• ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})
-
-You cannot log in as ${matchedStudent.full_name} from this device unless your Section Mayor or Developer unbinds it first.`
+                    reason: `DEVICE BOUNDED TO ANOTHER USER\n\nThis physical device is already registered to:\n• ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})\n\nYou cannot log in as ${matchedStudent.full_name} from this device unless your Section Mayor or Developer unbinds it first.`
                 };
             }
 
@@ -2437,12 +2440,7 @@ You cannot log in as ${matchedStudent.full_name} from this device unless your Se
                     .join('\n');
                 return {
                     allowed: false,
-                    reason: `DEVICE LIMIT REACHED (${MAX_DEVICES_PER_STUDENT}/${MAX_DEVICES_PER_STUDENT} DEVICES)
-
-${matchedStudent.full_name} already registered the maximum ${MAX_DEVICES_PER_STUDENT} devices (e.g., laptop, tablet, smartphone):
-${registeredSummary}
-
-To register this new device, unbind an old device first (type "unbind device" on an old device) or ask your Section Mayor / Developer to unbind a slot.`
+                    reason: `DEVICE LIMIT REACHED (${MAX_DEVICES_PER_STUDENT}/${MAX_DEVICES_PER_STUDENT} DEVICES)\n\n${matchedStudent.full_name} already registered the maximum ${MAX_DEVICES_PER_STUDENT} devices (e.g., laptop, tablet, smartphone):\n${registeredSummary}\n\nTo register this new device, unbind an old device first (type "unbind device" on an old device) or ask your Section Mayor / Developer to unbind a slot.`
                 };
             }
 
@@ -2546,7 +2544,7 @@ To register this new device, unbind an old device first (type "unbind device" on
             clearStudentIdentity();
             clearAllExamTimers();
             activeQuizRuntimeState = null;
-            activeExamTimestampForTracker = null;
+            disarmExamTracker();
             currentExamSession = null;
             renderFeed();
 
@@ -2945,14 +2943,14 @@ To register this new device, unbind an old device first (type "unbind device" on
         }
 
         function handleExamContextMenu(e) {
-            if (currentExamSession && currentExamSession.role === 'student') {
+            if (currentExamSession && currentExamSession.role === 'student' && activeExamTimestampForTracker) {
                 e.preventDefault();
                 alert("✤ RIGHT-CLICK WAS DISABLED BY THE DEVELOPER DURING EXAMINATIONS ✤");
             }
         }
 
         function handleExamKeydown(e) {
-            if (currentExamSession && currentExamSession.role === 'student') {
+            if (currentExamSession && currentExamSession.role === 'student' && activeExamTimestampForTracker) {
                 if (e.ctrlKey && (e.key === 'c' || e.key === 'C' || e.key === 'x' || e.key === 'X' || e.key === 'a' || e.key === 'A' || e.key === 'u' || e.key === 'U')) {
                     e.preventDefault();
                     alert("COPYING, SELECTING, or VIEWING WAS DISABLED BY THE DEVELOPER");
@@ -2972,6 +2970,7 @@ To register this new device, unbind an old device first (type "unbind device" on
                 showDevSectionsRegistry = false;
                 showDevTeachersRegistry = false;
                 devRosterUnlocked = false;
+                unlockedChatbotQuizPins.clear();
 
                 const saved = getSavedStudentIdentity();
                 if (saved && saved.profile && ['mayor', 'teacher', 'group_leader'].includes(saved.profile.role)) {
@@ -2985,9 +2984,7 @@ To register this new device, unbind an old device first (type "unbind device" on
                 const fpHash = await computeHardwareFingerprint();
                 const existingBinding = await fetchBindingForCurrentDevice(fpHash);
                 if (existingBinding && isDeviceBindingBlocked(existingBinding)) {
-                    alert(`ACCESS DISABLED FOR THIS DEVICE
-
-This device (${existingBinding.author_name}) has been marked for unusual activity reports found by Vanya, that include taking a quiz for someone.`);
+                    alert(`ACCESS DISABLED FOR THIS DEVICE\n\nThis device (${existingBinding.author_name}) has been marked for unusual activity reports found by Vanya, that include taking a quiz for someone.`);
                     return;
                 }
 
@@ -3011,9 +3008,10 @@ This device (${existingBinding.author_name}) has been marked for unusual activit
             showDevSectionsRegistry = false;
             showDevTeachersRegistry = false;
             devRosterUnlocked = false;
+            unlockedChatbotQuizPins.clear();
             currentExamSession = null;
             activeQuizRuntimeState = null;
-            activeExamTimestampForTracker = null;
+            disarmExamTracker();
             if (realTimeSubscription) supabaseClient.removeChannel(realTimeSubscription);
             document.getElementById('dashboard-screen').classList.add('hidden');
             document.getElementById('login-screen').classList.remove('hidden');
@@ -3194,7 +3192,7 @@ This device (${existingBinding.author_name}) has been marked for unusual activit
             return [];
         }
 
-        // --- STUDENT / TEACHER LOGIN BY FULL NAME (QUIZ ACCESS CODE MOVED TO VANYA CHATBOT) ---
+        // --- STUDENT / TEACHER LOGIN BY FULL NAME (TEACHER QUIZZES ONLY APPEAR VIA CHATBOT ACCESS CODE) ---
         async function loginExamStudent() {
             const triggerBtn = document.querySelector('.exam-gate-container-s button');
             return await runGuardedAsyncAction('login_exam_student', async () => {
@@ -3239,11 +3237,7 @@ This device (${existingBinding.author_name}) has been marked for unusual activit
                 const matches = await lookupStudentMatchesByInput(inputVal);
 
                 if (matches.length === 0) {
-                    alert(`ACCESS DENIED:
-
-"${inputVal}" was not found in any registered section.
-
-If you have a Teacher's Quiz Access Code, type the code directly into Vanya Chatbot to register and enter!`);
+                    alert(`ACCESS DENIED:\n\n"${inputVal}" was not found in any registered section.\n\nIf you have a Teacher's Quiz Access Code, type the code directly into Vanya Chatbot to register and enter!`);
                     return;
                 } else if (matches.length === 1) {
                     matchedStudent = matches[0];
@@ -3253,10 +3247,7 @@ If you have a Teacher's Quiz Access Code, type the code directly into Vanya Chat
                         .join('\n');
                     const idInput = await showCustomPromptDialog({
                         title: "Dual Verification Required",
-                        message: `Multiple students matched "${inputVal}":
-${sectionsListText}
-
-Please enter your Student ID Number to confirm your identity:`,
+                        message: `Multiple students matched "${inputVal}":\n${sectionsListText}\n\nPlease enter your Student ID Number to confirm your identity:`,
                         placeholder: "Enter Student ID Number..."
                     });
 
@@ -3294,7 +3285,7 @@ Please enter your Student ID Number to confirm your identity:`,
                 await fetchAllSubmissionsForScoreboard();
                 clearAllExamTimers();
                 activeQuizRuntimeState = null;
-                activeExamTimestampForTracker = null;
+                disarmExamTracker();
                 currentExamSession = { role: 'author', officer: matchedStudent };
                 renderFeed();
                 return;
@@ -3309,6 +3300,8 @@ Please enter your Student ID Number to confirm your identity:`,
             const studentSection = matchedStudent.section_code || 'BTVTED-1K2';
             const sectionExams = cachedPosts.filter(p => {
                 if (p.type !== 'exam_quiz' || p.is_live === false) return false;
+                const meta = parseExamMetadata(p);
+                if (isTeacherGatedQuiz(p, meta) && !isQuizUnlockedViaChatbot(p, meta)) return false;
                 return (!p.section_code || p.section_code === 'ALL' || p.section_code === studentSection);
             });
 
@@ -3374,6 +3367,8 @@ Please enter your Student ID Number to confirm your identity:`,
 
             if (matchingExams.length === 0) return false;
 
+            unlockedChatbotQuizPins.add(cleanPin.toLowerCase());
+            disarmExamTracker();
             const targetExam = matchingExams[0];
             appendChatMessage(`Quiz Access Code recognized for <strong>${escapeHtml(targetExam.title)}</strong>! Verifying your student profile...`, false);
 
@@ -3524,7 +3519,8 @@ Please enter your Student ID Number to confirm your identity:`,
                     oneQuestionAtATime: true,
                     sectionCode: exam?.section_code || 'ALL',
                     groupLabel: exam?.group_label || '',
-                    creatorId: ''
+                    creatorId: '',
+                    creatorRole: ''
                 };
             }
             const blockedRaw = raw.slice(0, idx).trim();
@@ -3537,7 +3533,8 @@ Please enter your Student ID Number to confirm your identity:`,
                     oneQuestionAtATime: parsed.oneQuestionAtATime !== false,
                     sectionCode: parsed.sectionCode || exam?.section_code || 'ALL',
                     groupLabel: parsed.groupLabel || exam?.group_label || '',
-                    creatorId: parsed.creatorId || ''
+                    creatorId: parsed.creatorId || '',
+                    creatorRole: parsed.creatorRole || ''
                 };
             } catch (e) {
                 return {
@@ -3547,7 +3544,8 @@ Please enter your Student ID Number to confirm your identity:`,
                     oneQuestionAtATime: true,
                     sectionCode: exam?.section_code || 'ALL',
                     groupLabel: exam?.group_label || '',
-                    creatorId: ''
+                    creatorId: '',
+                    creatorRole: ''
                 };
             }
         }
@@ -3566,6 +3564,19 @@ Please enter your Student ID Number to confirm your identity:`,
             activeExamTimers = {};
             Object.values(activeQuestionTimers).forEach(t => clearInterval(t));
             activeQuestionTimers = {};
+        }
+
+        function armExamTracker(examTimestamp, graceMs = 1500) {
+            activeExamTimestampForTracker = examTimestamp;
+            examTrackerArmedAt = Date.now() + graceMs;
+            lastStrikeTimestamp = 0;
+            strikeAlertInProgress = false;
+        }
+
+        function disarmExamTracker() {
+            activeExamTimestampForTracker = null;
+            examTrackerArmedAt = 0;
+            strikeAlertInProgress = false;
         }
 
         function buildQuizRuntimeState(exam) {
@@ -3624,13 +3635,14 @@ Please enter your Student ID Number to confirm your identity:`,
             }
 
             if (meta.pin && currentExamSession.identifier !== "ADMIN" && !isUserAdmin) {
-                const candidateCode = preEnteredCode || currentExamSession.providedAccessCode || '';
-                if (!candidateCode || candidateCode.toLowerCase() !== meta.pin.toLowerCase()) {
+                const unlockedViaChat = isQuizUnlockedViaChatbot(exam, meta, preEnteredCode);
+                if (!unlockedViaChat) {
                     alert(`This quiz requires a Teacher Quiz Access Code. Please type "${meta.pin}" (or your teacher's quiz code) into Vanya Chatbot to enter!`);
                     return;
                 }
             }
 
+            disarmExamTracker();
             setLoadingOverlayState(true, "Loading quiz questions...");
             try {
                 await fetchQuizQuestionsIfNeeded(exam);
@@ -3659,19 +3671,17 @@ Please enter your Student ID Number to confirm your identity:`,
             let fullName = currentExamSession.name;
             let idNumber = currentExamSession.identifier;
 
+            const chatPopup = document.getElementById('chat-popup');
+            if (chatPopup && !chatPopup.classList.contains('hidden')) {
+                chatPopup.classList.add('hidden');
+            }
+
             if (currentExamSession.identifier !== "ADMIN") {
-                alert(`ID No. ${idNumber} (${currentExamSession.sectionCode})
-Greetings dear ${fullName}, you are entering "${quizTitle}" uploaded by ${authorName} (${timeStr}${perQStr}, ${numQuestions} questions).
-
-Mode: ${flowStr}
-Reminder: ${strikesLimit}. Switching tabs or leaving the exam window will record a violation strike.
-
-This examination is monitored by Vanya.
-
-Good luck ${nickname}! Press OK to begin.`);
+                alert(`ID No. ${idNumber} (${currentExamSession.sectionCode})\nGreetings dear ${fullName}, you are entering "${quizTitle}" uploaded by ${authorName} (${timeStr}${perQStr}, ${numQuestions} questions).\n\nMode: ${flowStr}\nReminder: ${strikesLimit}. Switching tabs or leaving the exam window will record a violation strike.\n\nThis examination is monitored by Vanya.\n\nGood luck ${nickname}! Press OK to begin.`);
             }
 
             renderFeed();
+            armExamTracker(exam.timestamp, 1500);
         }
 
         // --- OFFICER / TEACHER / MAYOR VERIFICATION ---
@@ -3730,9 +3740,7 @@ Good luck ${nickname}! Press OK to begin.`);
             }
 
             if (!requiredRoles.includes(studentRow.role)) {
-                alert(`Access Restricted:
-
-Your current role is "${studentRow.role}".`);
+                alert(`Access Restricted:\n\nYour current role is "${studentRow.role}".`);
                 return null;
             }
 
@@ -3757,7 +3765,7 @@ Your current role is "${studentRow.role}".`);
 
             clearAllExamTimers();
             activeQuizRuntimeState = null;
-            activeExamTimestampForTracker = null;
+            disarmExamTracker();
             currentExamSession = { role: 'author', officer };
             switchNavTabToCategory('GC');
             renderFeed();
@@ -3789,7 +3797,7 @@ Your current role is "${studentRow.role}".`);
             }
             clearAllExamTimers();
             activeQuizRuntimeState = null;
-            activeExamTimestampForTracker = null;
+            disarmExamTracker();
             const teacherProfile = getActiveTeacherProfile();
             currentExamSession = { role: 'spectator', officer: teacherProfile || null };
             switchNavTabToCategory('GC');
@@ -3961,9 +3969,7 @@ Your current role is "${studentRow.role}".`);
             if (error) {
                 alert("Failed to publish exam: " + error.message);
             } else {
-                alert(`Quiz published successfully!${accessPin ? `
-
-Students can type Quiz Access Code "${accessPin}" into Vanya Chatbot to enter.` : ''}`);
+                alert(`Quiz published successfully!${accessPin ? `\n\nStudents can type Quiz Access Code "${accessPin}" into Vanya Chatbot to enter.` : ''}`);
                 currentExamSession = null;
                 await fetchDataFromCloud(true);
             }
@@ -4305,10 +4311,7 @@ Students can type Quiz Access Code "${accessPin}" into Vanya Chatbot to enter.` 
                     await fetchAllSubmissionsForScoreboard();
                 }
 
-                alert(`Registration Complete!
-
-Welcome ${fullName} (${roleChoice === 'teacher' ? 'Teacher' : 'Class Mayor'}) at ${schoolName}.
-${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage Section Roster!' : 'You can now create quizzes & view scores for quizzes you created in E-QUIZ!'}`);
+                alert(`Registration Complete!\n\nWelcome ${fullName} (${roleChoice === 'teacher' ? 'Teacher' : 'Class Mayor'}) at ${schoolName}.\n${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage Section Roster!' : 'You can now create quizzes & view scores for quizzes you created in E-QUIZ!'}`);
 
                 if (roleChoice === 'mayor') {
                     switchNavTabToCategory('GC');
@@ -4628,7 +4631,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
             }
             clearAllExamTimers();
             activeQuizRuntimeState = null;
-            activeExamTimestampForTracker = null;
+            disarmExamTracker();
             currentExamSession = { role: 'author', officer: teacher };
             switchNavTabToCategory('GC');
             renderFeed();
@@ -4714,7 +4717,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                     await fetchAllSubmissionsForScoreboard();
                     clearAllExamTimers();
                     activeQuizRuntimeState = null;
-                    activeExamTimestampForTracker = null;
+                    disarmExamTracker();
                     currentExamSession = { role: "author", officer: sampleUser };
                     switchNavTabToCategory("GC");
                 } else if (sampleUser.role === "mayor") {
@@ -4724,7 +4727,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 } else {
                     clearAllExamTimers();
                     activeQuizRuntimeState = null;
-                    activeExamTimestampForTracker = null;
+                    disarmExamTracker();
                     currentExamSession = {
                         role: "student",
                         identifier: sampleUser.student_id,
@@ -4822,7 +4825,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:1px solid var(--border-color);">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
                         <h4 style="margin:0; color:var(--accent);">Registered Members (<span id="roster-members-count-badge">${searchedMembers.length}</span> / ${filteredMembers.length})</h4>
-                        ${isUserAdmin && effectiveFilter !== 'ALL' ? `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; activeExamTimestampForTracker=null; currentExamSession={ role: 'student', identifier: 'ADMIN', name: 'Developer Admin', nickname: 'Admin', sectionCode: '${escapeHtml(effectiveFilter)}', selectedQuizTimestamp: null }; switchNavTabToCategory('GC'); renderFeed();" style="background:#1b4332; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:11px;">Open Quizzes in ${escapeHtml(effectiveFilter)}</button>` : ''}
+                        ${isUserAdmin && effectiveFilter !== 'ALL' ? `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; disarmExamTracker(); currentExamSession={ role: 'student', identifier: 'ADMIN', name: 'Developer Admin', nickname: 'Admin', sectionCode: '${escapeHtml(effectiveFilter)}', selectedQuizTimestamp: null }; switchNavTabToCategory('GC'); renderFeed();" style="background:#1b4332; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:11px;">Open Quizzes in ${escapeHtml(effectiveFilter)}</button>` : ''}
                     </div>
                     <input type="text" id="roster-member-search-input" value="${escapeHtml(rosterMemberSearchQuery)}" oninput="filterRosterMembersList(this.value)" placeholder="🔍 Search member by Name, ID Number, Section, Role, or Group..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
                     <div style="overflow-x:auto;">
@@ -4943,7 +4946,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 }
 
             } else if (currentExamSession.role === 'student') {
-                html += `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; activeExamTimestampForTracker=null; currentExamSession=null; renderFeed();" style="background:var(--bg-color); color:var(--accent); border: 2px solid var(--border-color); padding:6px 12px; border-radius:4px; margin-bottom:15px; cursor:pointer;">⬅ Back to Portals</button>`;
+                html += `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; disarmExamTracker(); currentExamSession=null; renderFeed();" style="background:var(--bg-color); color:var(--accent); border: 2px solid var(--border-color); padding:6px 12px; border-radius:4px; margin-bottom:15px; cursor:pointer;">⬅ Back to Portals</button>`;
                 
                 const studentSec = currentExamSession.sectionCode || 'BTVTED-1K2';
                 const providedCode = (currentExamSession.providedAccessCode || '').toLowerCase();
@@ -4954,12 +4957,15 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                     if (providedCode && meta.pin && meta.pin.toLowerCase() === providedCode) {
                         return true;
                     }
+                    if (!isUserAdmin && isTeacherGatedQuiz(exam, meta) && !isQuizUnlockedViaChatbot(exam, meta)) {
+                        return false;
+                    }
                     return (isUserAdmin || !exam.section_code || exam.section_code === 'ALL' || exam.section_code === studentSec);
                 });
                 const uncompletedLiveExams = liveExams.filter(exam => !(exam.submissions && exam.submissions.some(sub => sub.student_id === currentExamSession.identifier)));
 
                 if (liveExams.length === 0) {
-                    html += `<div style="color:var(--accent);">No active/live examinations posted for ${escapeHtml(studentSec)} yet.</div>`;
+                    html += `<div style="color:var(--accent);">No active/live examinations posted for ${escapeHtml(studentSec)} yet. If you have a Teacher Quiz Access Code, type it in <strong>Vanya Chatbot</strong>.</div>`;
                 } else if (uncompletedLiveExams.length === 0) {
                     html += `
                         <div class="announcement-item" style="max-width:100%; background:#2c1b1b; color:#fff;">
@@ -5027,7 +5033,9 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                         activeQuizRuntimeState = buildQuizRuntimeState(exam);
                     }
 
-                    activeExamTimestampForTracker = exam.timestamp;
+                    if (!activeExamTimestampForTracker) {
+                        armExamTracker(exam.timestamp, 1000);
+                    }
                     
                     if (exam.duration_seconds && exam.duration_seconds > 0) {
                         setTimeout(() => startExamTimer(exam.duration_seconds, exam.timestamp), 100);
@@ -5042,7 +5050,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                         : activeQuizRuntimeState.questions;
 
                     html += `
-                        ${uncompletedLiveExams.length > 1 ? `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; currentExamSession.selectedQuizTimestamp=null; renderFeed();" style="background:#333; color:#fff; border:1px solid var(--border-color); padding:6px 12px; border-radius:4px; margin-bottom:15px; cursor:pointer;">⬅ Choose Another Quiz</button>` : ''}
+                        ${uncompletedLiveExams.length > 1 ? `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; disarmExamTracker(); currentExamSession.selectedQuizTimestamp=null; renderFeed();" style="background:#333; color:#fff; border:1px solid var(--border-color); padding:6px 12px; border-radius:4px; margin-bottom:15px; cursor:pointer;">⬅ Choose Another Quiz</button>` : ''}
                         <div class="announcement-item" style="max-width:100%;">
                             <div class="exam-timer-floating" style="display:flex; justify-content:space-around; flex-wrap:wrap; gap:8px;">
                                 <span id="timer-display-${exam.timestamp}">${exam.duration_seconds > 0 ? 'Loading...' : 'Time: Untimed'}</span>
@@ -5385,13 +5393,13 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                                     <tr class="dev-device-binding-row" data-search="${escapeHtml(searchBlob)}" style="border-bottom:1px solid #333; ${blocked ? 'background:#2b1111;' : ''}">
                                         <td style="padding:6px;">
                                             <strong>${escapeHtml(b.author_name)}</strong>
-                                            ${blocked ? `<span style="background:#9b2226; color:#fff; padding:1px 6px; border-radius:8px; font-size:10px; font-weight:bold; margin-left:4px;">BLOCKED</span>` : ''}
+                                            ${blocked ? `<span style="background:#d90429; color:#fff; padding:1px 6px; border-radius:8px; font-size:10px; font-weight:bold; margin-left:4px;">BLOCKED</span>` : ''}
                                         </td>
-                                        <td style="padding:6px;">${escapeHtml(b.author)}<br><span style="color:#888; font-size:10px;">${escapeHtml(b.section_code || 'BTVTED-1K2')} • ${cachedDeviceBindings.filter(x => String(x.author) === String(b.author)).length}/${MAX_DEVICES_PER_STUDENT} devices</span></td>
-                                        <td style="padding:6px; color:#ccc;">${escapeHtml(cleanDevLabel)}<br><span style="color:#777; font-size:10px;">${escapeHtml(b.text)} • ${escapeHtml(b.time || '')}</span></td>
+                                        <td style="padding:6px;">${escapeHtml(b.author)} <span style="color:#888;">(${escapeHtml(b.section_code || 'ALL')})</span></td>
+                                        <td style="padding:6px;">${escapeHtml(cleanDevLabel)} <span style="color:#888;">[${escapeHtml(String(b.text || '').slice(0, 10))}...]</span></td>
                                         <td style="padding:6px; display:flex; gap:5px; flex-wrap:wrap;">
-                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="toggleBlockStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:${blocked ? '#2a9d8f' : '#d90429'}; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">${blocked ? 'Unblock' : 'Block'}</button>
-                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="unbindStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:#555; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Unbind</button>
+                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="toggleBlockStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:${blocked ? '#2a9d8f' : '#b45309'}; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">${blocked ? 'Unblock' : 'Block'}</button>
+                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="unbindStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Unbind</button>
                                         </td>
                                     </tr>
                                 `}).join('')}
@@ -5402,93 +5410,7 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 html += `</div>`;
             }
 
-            feed.innerHTML = html;
-        }
-
-        function filterRegisteredSectionsList(query) {
-            sectionsRegistrySearchQuery = String(query || '').trim().toLowerCase();
-            const rows = document.querySelectorAll('.dev-registered-section-item');
-            let visibleCount = 0;
-            rows.forEach(row => {
-                const haystack = (row.dataset.search || '').toLowerCase();
-                const match = !sectionsRegistrySearchQuery || haystack.includes(sectionsRegistrySearchQuery);
-                row.style.display = match ? '' : 'none';
-                if (match) visibleCount++;
-            });
-            const countEl = document.getElementById('dev-sections-count-badge');
-            if (countEl) {
-                countEl.innerText = `${visibleCount} / ${cachedSections.length}`;
-            }
-        }
-
-        function renderRegistryPortal(feed) {
-            const uniqueSchools = Array.from(new Set(
-                cachedSections.map(s => (s.school_name || '').trim()).filter(Boolean)
-            ));
-            const schoolDatalistOptions = uniqueSchools
-                .map(sch => `<option value="${escapeHtml(sch)}">`)
-                .join('');
-            const sectionDatalistOptions = cachedSections
-                .map(s => `<option value="${escapeHtml(s.section_code)}">${escapeHtml(s.section_name)}${s.school_name ? ' — ' + escapeHtml(s.school_name) : ''}</option>`)
-                .join('');
-
-            const initialCodeVal = pendingUrlInviteCode || (activeVerifiedInviteCodeRow ? activeVerifiedInviteCodeRow.text : '');
-
-            let html = `
-                <h3 style="color:var(--accent); border-bottom: 1px solid #333; padding-bottom: 10px; font-family:Serif;">
-                    ✤ Quick Class Mayor & Teacher Registration
-                </h3>
-                <datalist id="school-suggestions-list">${schoolDatalistOptions}</datalist>
-                <datalist id="section-suggestions-list">${sectionDatalistOptions}</datalist>
-
-                <div class="registry-card">
-                    <h4 style="margin-top:0; color:var(--accent);">Step 1: Enter Your Invite Code</h4>
-                    <p style="font-size:12px; color:#ccc; line-height:1.5; margin-bottom:10px;">
-                        Paste the <strong>1-Time Code</strong> or <strong>Multiple-Use Code (MTPL-...)</strong> from the Developer (or open your Magic Invite Link) to unlock your role and pre-assigned details.
-                    </p>
-                    <div style="display:flex; gap:8px; align-items:center;">
-                        <input type="text" id="reg-one-time-code" value="${escapeHtml(initialCodeVal)}" placeholder="e.g. MYR-XXXX-1234 or MTPL-XXXX-7690" style="margin-bottom:0; font-family:monospace; font-weight:bold; letter-spacing:1px; text-transform:uppercase;" onkeydown="if(event.key==='Enter'){event.preventDefault(); verifyAndApplyInviteCodePreview(false);}">
-                        <button type="button" onclick="verifyAndApplyInviteCodePreview(false)" style="background:var(--btn-bg); color:#fff; border:1px solid var(--border-color); padding:10px 16px; border-radius:6px; font-weight:bold; cursor:pointer; white-space:nowrap;">Verify Code</button>
-                    </div>
-                    <div id="reg-code-status" style="font-size:12px; margin-top:8px;">
-                        <span style="color:#aaa;">Enter your Developer Registry Code above to unlock the registration form.</span>
-                    </div>
-
-                    <div id="reg-step2-container" class="hidden" style="margin-top:16px; border-top:1px solid #333; padding-top:14px;">
-                        <h4 style="margin:0 0 10px 0; color:#a3e635;">Step 2: Complete Your Profile</h4>
-
-                        <label style="font-size:12px; color:#ccc;">Role</label>
-                        <select id="reg-role-select" onchange="onRegistryRoleChange(); handleRegistryNameAutoFill();">
-                            <option value="mayor">Class Mayor (Section President — manages section roster & quizzes)</option>
-                            <option value="teacher">Teacher (Creates quizzes with Access Code & views own quiz scores)</option>
-                        </select>
-
-                        <label style="font-size:12px; color:#ccc;">School / University Name *</label>
-                        <input type="text" id="reg-school-name" list="school-suggestions-list" placeholder="e.g. Cebu Technological University - Main">
-
-                        <div id="reg-section-fields">
-                            <label style="font-size:12px; color:#ccc;">Section Code *</label>
-                            <input type="text" id="reg-section-code" list="section-suggestions-list" placeholder="e.g. BTVTED-1K3">
-
-                            <label style="font-size:12px; color:#ccc;">Section Display Name (Optional)</label>
-                            <input type="text" id="reg-section-name" placeholder="e.g. BTVTED 1-K3">
-                        </div>
-
-                        <label style="font-size:12px; color:#ccc;">ID Number *</label>
-                        <input type="text" id="reg-user-id" placeholder="e.g. 1399901 or TCH-2026-01">
-
-                        <label style="font-size:12px; color:#ccc;">Full Name * (Last Name & Display Name auto-fill)</label>
-                        <input type="text" id="reg-full-name" oninput="handleRegistryNameAutoFill()" placeholder="e.g. Dela Cruz, Juan A. or Juan A. Dela Cruz">
-                        <div id="reg-parsed-preview" style="font-size:11px; color:#aaa; margin:-6px 0 10px 0;"></div>
-
-                        <label style="font-size:12px; color:#ccc;">Display Name / Nickname (Auto-filled, editable)</label>
-                        <input type="text" id="reg-nickname" oninput="this.dataset.userEdited='1';" placeholder="e.g. Mayor Juan or Prof. Dela Cruz">
-
-                        <button id="registry-submit-btn" onclick="submitPortalRegistry()" style="background:#64B500; color:#111; border:none; padding:10px 20px; font-weight:bold; border-radius:6px; cursor:pointer; width:100%; margin-top:6px;">Complete Registration</button>
-                    </div>
-                </div>
-            `;
-
+            // DEVELOPER SECTIONS REGISTRY PANEL (UNLOCKED VIA CHATBOT SECRET CODE)
             if (isUserAdmin && showDevSectionsRegistry) {
                 const qSec = sectionsRegistrySearchQuery;
                 const filteredSecs = cachedSections.filter(s => {
@@ -5498,202 +5420,96 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 });
 
                 html += `
-                    <div class="registry-card" style="border:2px solid var(--border-color);">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                            <h4 style="margin:0; color:var(--accent);">Developer Invite Codes & Registered Sections (<span id="dev-sections-count-badge">${filteredSecs.length} / ${cachedSections.length}</span>)</h4>
-                            <button onclick="showDevSectionsRegistry=false; renderFeed();" style="background:#333; color:#fff; border:none; padding:5px 10px; border-radius:4px; cursor:pointer; font-size:11px;">Hide Panel</button>
+                    <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:2px solid var(--border-color); margin-top:20px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #444; padding-bottom:8px;">
+                            <h3 style="margin:0; color:var(--accent);">Developer Registered Sections & Schools (${filteredSecs.length} / ${cachedSections.length})</h3>
+                            <button onclick="showDevSectionsRegistry=false; renderFeed();" style="background:#333; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Hide Panel</button>
                         </div>
-
-                        <div style="background:#1c1c1c; border:1px solid #383838; border-radius:8px; padding:12px; margin-bottom:14px;">
-                            <div style="font-size:12px; font-weight:bold; color:#a3e635; margin-bottom:8px;">Generate New Invite Code (1-Time or Multiple-Use)</div>
-                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:8px;">
-                                <select id="dev-invite-usage-select" style="margin-bottom:0; font-size:12px;">
-                                    <option value="one_time">1-Time Code (Single Use)</option>
-                                    <option value="multiple">Multiple-Use Code (MTPL-...)</option>
-                                </select>
-                                <select id="dev-invite-role-select" style="margin-bottom:0; font-size:12px;">
-                                    <option value="any">Any Officer (Mayor or Teacher)</option>
-                                    <option value="mayor">Class Mayor Only</option>
-                                    <option value="teacher">Teacher Only</option>
-                                </select>
-                                <input type="text" id="dev-invite-school" list="school-suggestions-list" placeholder="Preset School (optional)" style="margin-bottom:0; font-size:12px;">
-                                <input type="text" id="dev-invite-section" list="section-suggestions-list" placeholder="Preset Section (optional)" style="margin-bottom:0; font-size:12px;">
-                            </div>
-                            <button onclick="generateOneTimeRegistryCode()" style="background:#1b4332; color:#fff; border:1px solid var(--border-color); padding:8px 14px; border-radius:5px; font-weight:bold; cursor:pointer; font-size:12px; width:100%;">+ Generate Invite Code & Magic Link</button>
+                        <input type="text" id="dev-sections-search-input" value="${escapeHtml(sectionsRegistrySearchQuery)}" oninput="sectionsRegistrySearchQuery = this.value; renderFeed();" placeholder="🔍 Search by Section Code, Section Name, or School..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin:10px 0; box-sizing:border-box; outline:none;">
+                        <div style="overflow-x:auto;">
+                            <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                <tr style="background:#222; color:var(--accent); text-align:left;">
+                                    <th style="padding:6px;">Section Code</th>
+                                    <th style="padding:6px;">Section Name</th>
+                                    <th style="padding:6px;">School / University</th>
+                                    <th style="padding:6px;">Actions</th>
+                                </tr>
+                                ${filteredSecs.map(s => `
+                                    <tr style="border-bottom:1px solid #333;">
+                                        <td style="padding:6px;"><strong style="color:#a3e635;">${escapeHtml(s.section_code)}</strong></td>
+                                        <td style="padding:6px;">${escapeHtml(s.section_name || '')}</td>
+                                        <td style="padding:6px;">${escapeHtml(s.school_name || '')}</td>
+                                        <td style="padding:6px; display:flex; gap:5px; flex-wrap:wrap;">
+                                            <button data-code="${escapeHtml(s.section_code)}" onclick="setActiveSectionWorkspace(this.dataset.code); openManageSectionRosterFromQuiz();" style="background:#1b4332; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Open Roster</button>
+                                            <button data-code="${escapeHtml(s.section_code)}" data-name="${escapeHtml(s.section_name || s.section_code)}" onclick="deleteRegisteredSection(this.dataset.code, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                            </table>
                         </div>
+                    </div>
                 `;
-
-                if (cachedOneTimeCodes.length > 0) {
-                    html += `<div style="margin-bottom:14px;">
-                        <div style="font-size:12px; font-weight:bold; color:#ccc; margin-bottom:6px;">Invite Codes (${cachedOneTimeCodes.length}):</div>
-                        ${cachedOneTimeCodes.map(c => {
-                            const isMulti = isMultipleUseInviteCode(c);
-                            const claims = isMulti ? parseInviteCodeClaims(c) : [];
-                            const isUsedSingle = !isMulti && c.category === 'USED';
-                            const roleText = c.author === 'teacher' ? 'Teacher' : (c.author === 'mayor' ? 'Class Mayor' : 'Mayor / Teacher');
-                            const presetText = [c.title ? `School: ${c.title}` : '', c.section_code ? `Sec: ${c.section_code}` : ''].filter(Boolean).join(' • ');
-                            return `
-                                <div style="background:#222; padding:8px 10px; border-radius:5px; margin-bottom:6px; font-size:12px;">
-                                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                                        <div>
-                                            <code style="color:#a3e635; font-size:13px; font-weight:bold;">${escapeHtml(c.text)}</code>
-                                            <span style="background:${isMulti ? '#1d4ed8' : '#444'}; color:#fff; padding:1px 6px; border-radius:6px; font-size:10px; margin-left:6px;">${isMulti ? 'MULTIPLE-USE' : '1-TIME'}</span>
-                                            <span style="color:#aaa; margin-left:6px;">(${escapeHtml(roleText)})</span>
-                                            ${presetText ? `<div style="font-size:11px; color:#d1a954; margin-top:2px;">${escapeHtml(presetText)}</div>` : ''}
-                                            ${isUsedSingle ? `<span style="color:#ff6b6b; font-size:11px; display:block;">Claimed by: ${escapeHtml(c.author_name || 'Registered user')}</span>` : ''}
-                                            ${isMulti ? `<span style="color:#a3e635; font-size:11px; display:block;">Registered count: <strong>${claims.length}</strong>${claims.length ? ' — ' + escapeHtml(claims.join(', ')) : ''}</span>` : ''}
-                                        </div>
-                                        <div style="display:flex; gap:6px;">
-                                            <button data-code="${escapeHtml(c.text)}" onclick="copyInviteMagicLink(this.dataset.code)" style="background:#1d4ed8; color:#fff; border:none; padding:4px 8px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Copy Link</button>
-                                            <button onclick="deleteOneTimeRegistryCode(${c.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:4px 8px; border-radius:4px; cursor:pointer; font-size:11px;">Delete</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>`;
-                }
-
-                html += `
-                    <input type="text" id="dev-section-search-input" value="${escapeHtml(sectionsRegistrySearchQuery)}" oninput="filterRegisteredSectionsList(this.value)" placeholder="🔍 Search registered sections by Code, Name, or School..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
-                    <div style="font-size:12px; font-weight:bold; color:#ccc; margin-bottom:6px;">Registered Sections:</div>
-                `;
-                html += filteredSecs.length === 0
-                    ? `<div style="font-size:12px; color:#888;">No matching registered sections found.</div>`
-                    : filteredSecs.map(s => {
-                        const secSearchBlob = `${s.section_code || ''} ${s.section_name || ''} ${s.school_name || ''}`;
-                        const isSelectedWorkspace = activeSectionWorkspaceFilter === s.section_code;
-                        return `
-                        <div class="dev-registered-section-item" data-search="${escapeHtml(secSearchBlob)}" style="background:#222; padding:8px 10px; border-radius:5px; margin-bottom:6px; font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; ${isSelectedWorkspace ? 'border:1px solid #a3e635;' : ''}">
-                            <div>
-                                <strong>${escapeHtml(s.section_code)}</strong> — ${escapeHtml(s.section_name)}
-                                ${isSelectedWorkspace ? `<span style="background:#1b4332; color:#a3e635; padding:1px 6px; border-radius:8px; font-size:10px; font-weight:bold; margin-left:6px;">ACTIVE WORKSPACE</span>` : ''}
-                                <div style="color:#aaa; font-size:11px;">${escapeHtml(s.school_name || '')}</div>
-                            </div>
-                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                <button data-sec="${escapeHtml(s.section_code)}" onclick="setActiveSectionWorkspace(this.dataset.sec)" style="background:#1b4332; color:#fff; border:1px solid var(--border-color); padding:4px 8px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Open Section</button>
-                                <button data-sec="${escapeHtml(s.section_code)}" onclick="activeSectionWorkspaceFilter=this.dataset.sec; activeCategory='ROSTER'; renderFeed();" style="background:#7A4E2D; color:#fff; border:none; padding:4px 8px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Roster</button>
-                                <button data-code="${escapeHtml(s.section_code)}" data-name="${escapeHtml(s.section_name)}" onclick="deleteRegisteredSection(this.dataset.code, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:4px 8px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Delete</button>
-                            </div>
-                        </div>
-                    `;
-                    }).join('');
-                html += `</div>`;
             }
 
+            // DEVELOPER TEACHERS REGISTRY PANEL (UNLOCKED VIA CHATBOT SECRET CODE)
             if (isUserAdmin && showDevTeachersRegistry) {
                 const qTch = teachersRegistrySearchQuery;
                 const filteredTeachers = cachedTeachers.filter(t => {
                     if (!qTch) return true;
-                    const hay = `${t.student_id || ''} ${t.full_name || ''} ${t.nickname || ''} ${t.school_name || ''} ${t.section_code || ''}`.toLowerCase();
+                    const hay = `${t.full_name || ''} ${t.student_id || ''} ${t.section_code || ''} ${t.school_name || ''} ${t.nickname || ''}`.toLowerCase();
                     return hay.includes(qTch);
                 });
 
                 html += `
-                    <div class="registry-card" style="border:2px solid #1d4ed8;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                            <h4 style="margin:0; color:#60a5fa;">Developer Registered Teachers (<span id="dev-teachers-count-badge">${filteredTeachers.length} / ${cachedTeachers.length}</span>)</h4>
-                            <button onclick="showDevTeachersRegistry=false; renderFeed();" style="background:#333; color:#fff; border:none; padding:5px 10px; border-radius:4px; cursor:pointer; font-size:11px;">Hide Panel</button>
+                    <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:2px solid var(--border-color); margin-top:20px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #444; padding-bottom:8px;">
+                            <h3 style="margin:0; color:var(--accent);">Developer Registered Teachers (<span id="dev-teachers-count-badge">${filteredTeachers.length} / ${cachedTeachers.length}</span>)</h3>
+                            <button onclick="showDevTeachersRegistry=false; renderFeed();" style="background:#333; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Hide Panel</button>
                         </div>
-                        <input type="text" id="dev-teacher-search-input" value="${escapeHtml(teachersRegistrySearchQuery)}" oninput="filterRegisteredTeachersList(this.value)" placeholder="🔍 Search teacher by Name, ID Number, School, or Section..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
+                        <input type="text" id="dev-teachers-search-input" value="${escapeHtml(teachersRegistrySearchQuery)}" oninput="filterRegisteredTeachersList(this.value)" placeholder="🔍 Search teacher by Name, ID Number, School, or Nickname..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin:10px 0; box-sizing:border-box; outline:none;">
                 `;
 
-                if (filteredTeachers.length === 0) {
-                    html += `<div style="font-size:12px; color:#888;">No registered teachers found.</div>`;
+                if (cachedTeachers.length === 0) {
+                    html += `<div style="font-size:12px; color:#888;">No registered teachers found in the teachers table yet.</div>`;
                 } else {
-                    html += filteredTeachers.map(t => {
-                        const tchQuizCount = cachedPosts.filter(p => p.type === 'exam_quiz' && doesExamBelongToTeacher(p, t)).length;
-                        const tSearch = `${t.student_id || ''} ${t.full_name || ''} ${t.nickname || ''} ${t.school_name || ''} ${t.section_code || ''}`;
-                        return `
-                            <div class="dev-teacher-item-card" data-search="${escapeHtml(tSearch)}" style="background:#222; padding:10px 12px; border-radius:6px; margin-bottom:8px; font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-left:3px solid #1d4ed8;">
-                                <div>
-                                    <strong>${escapeHtml(t.full_name)}</strong> <span class="role-pill role-teacher">Teacher</span>
-                                    <div style="color:#aaa; font-size:11px; margin-top:2px;">ID: <code>${escapeHtml(t.student_id)}</code> • School: ${escapeHtml(t.school_name || 'N/A')} • Quizzes: <strong>${tchQuizCount}</strong></div>
-                                </div>
-                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                    <button data-id="${escapeHtml(t.student_id)}" onclick="inspectTeacherActivities(this.dataset.id)" style="background:#1d4ed8; color:#fff; border:none; padding:5px 9px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">View Quizzes & Scores</button>
-                                    <button data-id="${escapeHtml(t.student_id)}" data-sec="${escapeHtml(t.section_code || 'ALL')}" onclick="enterSectionAsSampleAccount(this.dataset.id, this.dataset.sec)" style="background:#1b4332; color:#fff; border:none; padding:5px 9px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Test As</button>
-                                    <button data-id="${escapeHtml(t.student_id)}" data-name="${escapeHtml(t.full_name)}" onclick="deleteRegisteredTeacher(this.dataset.id, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:5px 9px; border-radius:4px; cursor:pointer; font-size:11px; font-weight:bold;">Delete</button>
+                    html += `<div style="display:flex; flex-direction:column; gap:10px;">`;
+                    filteredTeachers.forEach(t => {
+                        const createdQuizzes = examPosts.filter(ex => doesExamBelongToTeacher(ex, t));
+                        const searchBlob = `${t.full_name || ''} ${t.student_id || ''} ${t.section_code || ''} ${t.school_name || ''} ${t.nickname || ''}`;
+
+                        html += `
+                            <div class="dev-teacher-item-card" data-search="${escapeHtml(searchBlob)}" style="background:#1c1c1c; border:1px solid #3a3a3a; border-radius:8px; padding:12px;">
+                                <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
+                                    <div>
+                                        <div style="font-size:14px; font-weight:bold; color:#fff;">
+                                            ${escapeHtml(t.full_name)}
+                                            <span class="role-pill role-teacher" style="margin-left:6px;">Teacher</span>
+                                        </div>
+                                        <div style="font-size:11px; color:#bbb; margin-top:3px;">
+                                            ID: <strong>${escapeHtml(t.student_id)}</strong>
+                                            ${t.nickname ? ` • Nickname: <strong>${escapeHtml(t.nickname)}</strong>` : ''}
+                                            ${t.school_name ? ` • School: <strong>${escapeHtml(t.school_name)}</strong>` : ''}
+                                        </div>
+                                        <div style="font-size:11px; color:#a3e635; margin-top:4px;">
+                                            Created Quizzes: <strong>${createdQuizzes.length}</strong>${createdQuizzes.length > 0 ? ` (${createdQuizzes.map(q => escapeHtml(q.title)).join(', ')})` : ''}
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                        <button data-tid="${escapeHtml(t.student_id)}" onclick="inspectTeacherActivities(this.dataset.tid)" style="background:#1d4ed8; color:#fff; border:none; padding:5px 10px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">View Quizzes & Scores</button>
+                                        <button data-tid="${escapeHtml(t.student_id)}" data-sec="${escapeHtml(t.section_code || 'ALL')}" onclick="enterSectionAsSampleAccount(this.dataset.tid, this.dataset.sec)" style="background:#1b4332; color:#fff; border:none; padding:5px 10px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Test As</button>
+                                        <button data-tid="${escapeHtml(t.student_id)}" data-tname="${escapeHtml(t.full_name)}" onclick="deleteRegisteredTeacher(this.dataset.tid, this.dataset.tname)" style="background:#9b2226; color:#fff; border:none; padding:5px 10px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
+                                    </div>
                                 </div>
                             </div>
                         `;
-                    }).join('');
+                    });
+                    html += `</div>`;
                 }
+
                 html += `</div>`;
             }
 
             feed.innerHTML = html;
-
-            if (initialCodeVal && !activeVerifiedInviteCodeRow) {
-                verifyAndApplyInviteCodePreview(true);
-            }
-        }
-
-        function onRegistryRoleChange() {
-            const roleEl = document.getElementById('reg-role-select');
-            const secFields = document.getElementById('reg-section-fields');
-            if (!roleEl || !secFields) return;
-            if (roleEl.value === 'teacher') {
-                secFields.classList.add('hidden');
-            } else {
-                secFields.classList.remove('hidden');
-            }
-        }
-
-        // --- EXAM TIMERS, STRIKE SYSTEM & SCORING ---
-        function startExamTimer(durationSec, examTimestamp) {
-            clearInterval(activeExamTimers[examTimestamp]);
-            if (activeQuizRuntimeState && activeQuizRuntimeState.examTimestamp === Number(examTimestamp) && typeof activeQuizRuntimeState.totalTimeLeft === 'number') {
-                // keep existing state
-            } else if (activeQuizRuntimeState) {
-                activeQuizRuntimeState.totalTimeLeft = durationSec;
-            }
-
-            const displayElem = document.getElementById(`timer-display-${examTimestamp}`);
-            if (!displayElem) return;
-
-            const tick = () => {
-                let timeLeft = activeQuizRuntimeState ? activeQuizRuntimeState.totalTimeLeft : durationSec;
-                if (timeLeft <= 0) {
-                    clearInterval(activeExamTimers[examTimestamp]);
-                    if (displayElem) displayElem.innerText = "Time's Up!";
-                    submitStudentExam(examTimestamp, true);
-                    return;
-                }
-                let mins = Math.floor(timeLeft / 60);
-                let secs = timeLeft % 60;
-                if (displayElem) displayElem.innerText = `Time Remaining: ${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
-                if (activeQuizRuntimeState) {
-                    activeQuizRuntimeState.totalTimeLeft = timeLeft - 1;
-                }
-            };
-            tick();
-            activeExamTimers[examTimestamp] = setInterval(tick, 1000);
-        }
-
-        function startPerQuestionTimer(perQSec, examTimestamp) {
-            clearInterval(activeQuestionTimers[examTimestamp]);
-            if (!activeQuizRuntimeState || activeQuizRuntimeState.examTimestamp !== Number(examTimestamp)) return;
-
-            activeQuizRuntimeState.questionTimeLeft = perQSec;
-            const qDisplayElem = document.getElementById(`q-timer-display-${examTimestamp}`);
-
-            const tick = () => {
-                if (!activeQuizRuntimeState || activeQuizRuntimeState.examTimestamp !== Number(examTimestamp)) {
-                    clearInterval(activeQuestionTimers[examTimestamp]);
-                    return;
-                }
-                const left = activeQuizRuntimeState.questionTimeLeft;
-                if (qDisplayElem) qDisplayElem.innerText = `Question Timer: ${left}s`;
-                if (left <= 0) {
-                    clearInterval(activeQuestionTimers[examTimestamp]);
-                    advanceOneWayQuestion(examTimestamp, true);
-                    return;
-                }
-                activeQuizRuntimeState.questionTimeLeft = left - 1;
-            };
-            tick();
-            activeQuestionTimers[examTimestamp] = setInterval(tick, 1000);
         }
 
         function recordStudentAnswer(originalIdx, val) {
@@ -5701,75 +5517,312 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
             activeQuizRuntimeState.answers[originalIdx] = val;
         }
 
-        function advanceOneWayQuestion(examTimestamp, autoTimedOut = false) {
-            if (!activeQuizRuntimeState || activeQuizRuntimeState.examTimestamp !== Number(examTimestamp)) return;
+        function advanceOneWayQuestion(examTimestamp) {
+            if (!activeQuizRuntimeState) return;
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!exam) return;
 
             const currentItem = activeQuizRuntimeState.questions[activeQuizRuntimeState.currentIndex];
             if (currentItem) {
                 const origIdx = currentItem.originalIndex;
-                const q = currentItem.q;
-                if (q.type === 'mc' || q.type === 'tf') {
-                    const checked = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]:checked`);
-                    if (checked) activeQuizRuntimeState.answers[origIdx] = checked.value;
-                } else if (q.type === 'enumeration') {
-                    const inputEl = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]`);
-                    if (inputEl) activeQuizRuntimeState.answers[origIdx] = inputEl.value.trim();
+                const qType = currentItem.q.type;
+                if (qType === 'mc' || qType === 'tf') {
+                    const checkedRadio = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]:checked`);
+                    if (checkedRadio) {
+                        activeQuizRuntimeState.answers[origIdx] = checkedRadio.value;
+                    }
+                } else if (qType === 'enumeration') {
+                    const textInput = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]`);
+                    if (textInput) {
+                        activeQuizRuntimeState.answers[origIdx] = textInput.value;
+                    }
                 }
             }
 
-            const totalQ = activeQuizRuntimeState.questions.length;
-            if (activeQuizRuntimeState.currentIndex + 1 < totalQ) {
-                activeQuizRuntimeState.currentIndex += 1;
-                if (activeQuizRuntimeState.perQuestionSeconds > 0) {
-                    activeQuizRuntimeState.questionTimeLeft = activeQuizRuntimeState.perQuestionSeconds;
-                }
+            if (activeQuestionTimers[examTimestamp]) {
+                clearInterval(activeQuestionTimers[examTimestamp]);
+                delete activeQuestionTimers[examTimestamp];
+            }
+
+            const nextIdx = activeQuizRuntimeState.currentIndex + 1;
+            if (nextIdx < activeQuizRuntimeState.questions.length) {
+                activeQuizRuntimeState.currentIndex = nextIdx;
+                activeQuizRuntimeState.questionTimeLeft = activeQuizRuntimeState.perQuestionSeconds;
                 renderFeed();
             } else {
-                submitStudentExam(examTimestamp, autoTimedOut);
+                submitStudentExam(examTimestamp);
             }
         }
 
-        function evaluateSingleQuestionAnswer(q, studentAns) {
-            let isCorrect = false;
-            if (!studentAns) return false;
+        function startPerQuestionTimer(seconds, examTimestamp) {
+            const displayElem = document.getElementById(`q-timer-display-${examTimestamp}`);
+            if (!displayElem) return;
 
-            if (q.type === 'mc') {
-                isCorrect = (studentAns.toUpperCase() === String(q.ans || '').toUpperCase());
-            } else if (q.type === 'tf') {
-                isCorrect = (studentAns.toLowerCase() === String(q.ans || '').toLowerCase());
-            } else if (q.type === 'enumeration') {
-                const rawCorrect = String(q.ans || '').trim().toLowerCase();
-                const expectedItems = rawCorrect.split(',').map(part => part.trim()).filter(Boolean);
-                const givenItems = String(studentAns).trim().toLowerCase().split(',').map(part => part.trim()).filter(Boolean);
+            if (activeQuestionTimers[examTimestamp]) {
+                clearInterval(activeQuestionTimers[examTimestamp]);
+            }
 
-                if (expectedItems.length <= 1) {
-                    const allowedSynonyms = rawCorrect.split('/').map(s => s.trim()).filter(Boolean);
-                    isCorrect = allowedSynonyms.includes(String(studentAns).trim().toLowerCase());
+            if (!activeQuizRuntimeState || activeQuizRuntimeState.questionTimeLeft <= 0) {
+                activeQuizRuntimeState.questionTimeLeft = seconds;
+            }
+
+            displayElem.innerText = `Question Timer: ${activeQuizRuntimeState.questionTimeLeft}s`;
+
+            activeQuestionTimers[examTimestamp] = setInterval(() => {
+                if (!activeQuizRuntimeState) {
+                    clearInterval(activeQuestionTimers[examTimestamp]);
+                    return;
+                }
+                activeQuizRuntimeState.questionTimeLeft--;
+                const el = document.getElementById(`q-timer-display-${examTimestamp}`);
+                if (el) {
+                    el.innerText = `Question Timer: ${Math.max(0, activeQuizRuntimeState.questionTimeLeft)}s`;
+                }
+                if (activeQuizRuntimeState.questionTimeLeft <= 0) {
+                    clearInterval(activeQuestionTimers[examTimestamp]);
+                    delete activeQuestionTimers[examTimestamp];
+                    advanceOneWayQuestion(examTimestamp);
+                }
+            }, 1000);
+        }
+
+        function startExamTimer(durationSeconds, examTimestamp) {
+            const displayElem = document.getElementById(`timer-display-${examTimestamp}`);
+            if (!displayElem) return;
+
+            if (activeExamTimers[examTimestamp]) {
+                clearInterval(activeExamTimers[examTimestamp]);
+            }
+
+            let timeLeft = (activeQuizRuntimeState && activeQuizRuntimeState.totalTimeLeft > 0)
+                ? activeQuizRuntimeState.totalTimeLeft
+                : durationSeconds;
+
+            const formatTime = (secs) => {
+                const m = Math.floor(secs / 60).toString().padStart(2, '0');
+                const s = (secs % 60).toString().padStart(2, '0');
+                return `Time Left: ${m}:${s}`;
+            };
+
+            displayElem.innerText = formatTime(timeLeft);
+
+            activeExamTimers[examTimestamp] = setInterval(() => {
+                timeLeft--;
+                if (activeQuizRuntimeState) {
+                    activeQuizRuntimeState.totalTimeLeft = Math.max(0, timeLeft);
+                }
+                const el = document.getElementById(`timer-display-${examTimestamp}`);
+                if (!el) {
+                    clearInterval(activeExamTimers[examTimestamp]);
+                    return;
+                }
+                el.innerText = formatTime(Math.max(0, timeLeft));
+
+                if (timeLeft <= 0) {
+                    clearInterval(activeExamTimers[examTimestamp]);
+                    delete activeExamTimers[examTimestamp];
+                    alert("Time is up! Your examination is being automatically submitted.");
+                    submitStudentExam(examTimestamp);
+                }
+            }, 1000);
+        }
+
+        function evaluateEnumerationAnswer(studentRaw, expectedRaw) {
+            const cleanStudent = String(studentRaw || '').trim().toLowerCase();
+            const cleanExpected = String(expectedRaw || '').trim().toLowerCase();
+            if (!cleanStudent || !cleanExpected) return false;
+
+            if (cleanStudent === cleanExpected) return true;
+
+            const expectedGroups = cleanExpected
+                .split(',')
+                .map(part => part.split('/').map(syn => syn.trim()).filter(Boolean))
+                .filter(group => group.length > 0);
+
+            if (expectedGroups.length === 1) {
+                return expectedGroups[0].includes(cleanStudent);
+            }
+
+            const studentItems = cleanStudent
+                .split(/[,;\n]+/)
+                .map(s => s.trim())
+                .filter(Boolean);
+
+            if (studentItems.length !== expectedGroups.length) {
+                return false;
+            }
+
+            const usedGroupIndices = new Set();
+            return studentItems.every(stuItem => {
+                const matchIdx = expectedGroups.findIndex((synList, idx) => !usedGroupIndices.has(idx) && synList.includes(stuItem));
+                if (matchIdx !== -1) {
+                    usedGroupIndices.add(matchIdx);
+                    return true;
+                }
+                return false;
+            });
+        }
+
+        // --- QUIZ SUBMISSION WITH LIVE QUESTION & OPTION SCORE BREAKDOWN ---
+        async function submitStudentExam(examTimestamp) {
+            const submitBtn = document.querySelector(`#exam-form-${examTimestamp} button[type="submit"]`);
+            return await runGuardedAsyncAction(`submit_exam_${examTimestamp}`, async () => {
+                return await _executeSubmitStudentExam(examTimestamp);
+            }, {
+                btn: submitBtn,
+                busyLabel: "Submitting...",
+                overlayMessage: "Grading & submitting your examination..."
+            });
+        }
+
+        async function _executeSubmitStudentExam(examTimestamp) {
+            disarmExamTracker();
+            clearAllExamTimers();
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!exam) return;
+
+            await fetchQuizQuestionsIfNeeded(exam);
+
+            let correctCount = 0;
+            let wrongCount = 0;
+            let totalQuestions = exam.questions.length;
+            let answersDetail = [];
+
+            exam.questions.forEach((q, idx) => {
+                let studentAns = "";
+                if (activeQuizRuntimeState && Object.prototype.hasOwnProperty.call(activeQuizRuntimeState.answers, idx)) {
+                    studentAns = String(activeQuizRuntimeState.answers[idx] || "").trim();
                 } else {
-                    const matchedExpectedIndexes = new Set();
-                    givenItems.forEach(givenItem => {
-                        for (let i = 0; i < expectedItems.length; i++) {
-                            if (matchedExpectedIndexes.has(i)) continue;
-                            const synList = expectedItems[i].split('/').map(s => s.trim()).filter(Boolean);
-                            if (synList.includes(givenItem)) {
-                                matchedExpectedIndexes.add(i);
-                                break;
-                            }
-                        }
-                    });
-                    isCorrect = (matchedExpectedIndexes.size === expectedItems.length) && (givenItems.length === expectedItems.length);
+                    const radioElem = document.querySelector(`input[name="exam_q_${examTimestamp}_${idx}"]:checked`);
+                    const textElem = document.querySelector(`input[name="exam_q_${examTimestamp}_${idx}"][type="text"]`);
+                    if (q.type === 'mc' || q.type === 'tf') {
+                        studentAns = radioElem ? radioElem.value : "";
+                    } else if (q.type === 'enumeration') {
+                        studentAns = textElem ? textElem.value.trim() : "";
+                    }
+                }
+
+                let isCorrect = false;
+                if (q.type === 'mc') {
+                    isCorrect = studentAns.toUpperCase() === String(q.ans || "").trim().toUpperCase();
+                } else if (q.type === 'tf') {
+                    isCorrect = studentAns.toLowerCase() === String(q.ans || "").trim().toLowerCase();
+                } else if (q.type === 'enumeration') {
+                    isCorrect = evaluateEnumerationAnswer(studentAns, q.ans);
+                }
+
+                if (isCorrect) correctCount++;
+                else wrongCount++;
+
+                let chosenText = studentAns || "(No Answer)";
+                if (q.type === 'mc' && Array.isArray(q.options) && ['A', 'B', 'C', 'D'].includes(studentAns.toUpperCase())) {
+                    const optIdx = studentAns.toUpperCase().charCodeAt(0) - 65;
+                    if (q.options[optIdx]) {
+                        chosenText = `${studentAns.toUpperCase()}. ${q.options[optIdx]}`;
+                    }
+                }
+
+                let correctText = q.ans || "";
+                if (q.type === 'mc' && Array.isArray(q.options) && ['A', 'B', 'C', 'D'].includes(String(q.ans || "").toUpperCase())) {
+                    const cIdx = String(q.ans).toUpperCase().charCodeAt(0) - 65;
+                    if (q.options[cIdx]) {
+                        correctText = `${String(q.ans).toUpperCase()}. ${q.options[cIdx]}`;
+                    }
+                }
+
+                answersDetail.push({
+                    qNum: idx + 1,
+                    question: q.text,
+                    type: q.type,
+                    studentAns: chosenText,
+                    correctAns: correctText,
+                    isCorrect
+                });
+            });
+
+            let scoreStr = `${correctCount} / ${totalQuestions}`;
+            const isPerfectScore = (totalQuestions > 0 && correctCount === totalQuestions);
+
+            const submissionData = {
+                timestamp: Date.now(),
+                exam_timestamp: Number(examTimestamp),
+                student_id: currentExamSession.identifier,
+                student_name: currentExamSession.name,
+                section_code: currentExamSession.sectionCode || 'BTVTED-1K2',
+                score: scoreStr,
+                correct: correctCount,
+                wrong: wrongCount,
+                strikes: examStrikes,
+                answers_detail: answersDetail
+            };
+
+            if (currentExamSession.identifier !== "ADMIN") {
+                const { error } = await supabaseClient.from('submissions').insert([submissionData]);
+                if (error) {
+                    alert("Failed to submit exam score to server: " + error.message);
+                    return;
                 }
             }
-            return isCorrect;
+
+            if (!exam.submissions) exam.submissions = [];
+            exam.submissions.push(submissionData);
+            if (currentExamSession.identifier !== "ADMIN") {
+                cachedMySubmissions.push(submissionData);
+            }
+
+            currentExamSession.selectedQuizTimestamp = null;
+            activeQuizRuntimeState = null;
+            await fetchDataFromCloud(true);
+
+            if (isPerfectScore) {
+                triggerPerfectScoreCelebration(exam.title, scoreStr, answersDetail);
+            } else {
+                openQuizReviewModal({
+                    title: `${exam.title} — Completed`,
+                    scoreStr,
+                    correctCount,
+                    totalQuestions,
+                    strikes: examStrikes,
+                    answersDetail
+                });
+            }
         }
 
-        function openQuizReviewModal(summaryHtml, itemsHtml) {
+        function openQuizReviewModal({ title, scoreStr, correctCount, totalQuestions, strikes = 0, answersDetail = [] }) {
             const modal = document.getElementById('quiz-review-modal');
-            const sumEl = document.getElementById('quiz-review-summary');
+            const summaryEl = document.getElementById('quiz-review-summary');
             const listEl = document.getElementById('quiz-review-list');
-            if (!modal || !sumEl || !listEl) return;
-            sumEl.innerHTML = summaryHtml;
-            listEl.innerHTML = itemsHtml;
+            if (!modal || !summaryEl || !listEl) {
+                alert(`Examination submitted!\nScore: ${scoreStr}`);
+                return;
+            }
+
+            summaryEl.innerHTML = `
+                <div style="font-size:15px; font-weight:bold; color:#a3e635;">${escapeHtml(title)}</div>
+                <div style="font-size:13px; color:#fff; margin-top:4px;">
+                    Score: <strong>${escapeHtml(scoreStr)}</strong> (${correctCount} Correct / ${totalQuestions - correctCount} Wrong) • Strikes: <strong>${strikes}</strong>
+                </div>
+            `;
+
+            if (!Array.isArray(answersDetail) || answersDetail.length === 0) {
+                listEl.innerHTML = `<div style="font-size:12px; color:#aaa; padding:8px;">Detailed question breakdown is not stored for this older record.</div>`;
+            } else {
+                listEl.innerHTML = answersDetail.map(item => `
+                    <div style="background:#141414; border:1px solid ${item.isCorrect ? '#10b981' : '#9b2226'}; border-radius:8px; padding:10px 12px; margin-bottom:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                            <strong style="font-size:13px; color:#fff;">Q${item.qNum}: ${escapeHtml(item.question)}</strong>
+                            <span style="font-size:11px; font-weight:bold; padding:2px 8px; border-radius:10px; background:${item.isCorrect ? '#1b4332' : '#4a1216'}; color:${item.isCorrect ? '#a3e635' : '#ff6b6b'};">
+                                ${item.isCorrect ? '✓ +1 Pt' : '✕ 0 Pt'}
+                            </span>
+                        </div>
+                        <div style="font-size:12px; color:${item.isCorrect ? '#a3e635' : '#ff8787'};">
+                            Your Answer: <strong>${escapeHtml(item.studentAns)}</strong>
+                        </div>
+                        ${!item.isCorrect ? `<div style="font-size:12px; color:#a3e635; margin-top:2px;">Correct Answer: <strong>${escapeHtml(item.correctAns)}</strong></div>` : ''}
+                    </div>
+                `).join('');
+            }
+
             modal.classList.remove('hidden');
         }
 
@@ -5780,398 +5833,447 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
 
         function viewSubmissionBreakdownModal(examTimestamp, submissionId) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
-            const subs = (exam && exam.submissions) || cachedAllSubmissions.filter(s => Number(s.exam_timestamp) === Number(examTimestamp));
+            if (!exam) return;
+            const subs = exam.submissions || cachedAllSubmissions.filter(s => Number(s.exam_timestamp) === Number(examTimestamp));
             const sub = subs.find(s => String(s.id) === String(submissionId));
             if (!sub) return;
 
-            const parts = String(sub.wrong || '').split(' | ').filter(Boolean);
-            const summaryHtml = `
-                <div style="font-size:14px; font-weight:bold; color:#fff;">${escapeHtml(sub.student_name)} (${escapeHtml(resolveSubmissionSection(sub))})</div>
-                <div style="font-size:12px; color:#a3e635; margin-top:4px;">Final Score: <strong>${escapeHtml(sub.score)}</strong> • Strikes: <strong>${sub.strikes || 0}</strong></div>
-            `;
-            const itemsHtml = parts.length > 0
-                ? parts.map(p => `<div style="background:#161616; border:1px solid #333; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:12px; color:#eee;">${escapeHtml(p)}</div>`).join('')
-                : `<div style="font-size:12px; color:#ccc;">Detailed question breakdown was not stored for this older submission.</div>`;
-
-            openQuizReviewModal(summaryHtml, itemsHtml);
+            openQuizReviewModal({
+                title: `${exam.title} — ${sub.student_name}`,
+                scoreStr: sub.score,
+                correctCount: sub.correct || 0,
+                totalQuestions: (sub.correct || 0) + (sub.wrong || 0),
+                strikes: sub.strikes || 0,
+                answersDetail: sub.answers_detail || []
+            });
         }
 
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden && currentExamSession && currentExamSession.role === 'student' && activeExamTimestampForTracker && currentExamSession.identifier !== "ADMIN") {
-                triggerCheatStrike(activeExamTimestampForTracker);
-            }
-        });
-
-        window.addEventListener("blur", () => {
-            if (currentExamSession && currentExamSession.role === 'student' && activeExamTimestampForTracker && currentExamSession.identifier !== "ADMIN") {
-                triggerCheatStrike(activeExamTimestampForTracker);
-            }
-        });
-
-        function triggerCheatStrike(examTimestamp) {
-            if (currentExamSession && currentExamSession.identifier === "ADMIN") return;
-            examStrikes++;
-            
-            if (examStrikes >= 3) {
-                alert(`🚫 EXAM TERMINATED! You reached 3 cheating strikes (leaving/switching tabs/minimizing the browser). Your exam is now being auto-submitted.`);
-                submitStudentExam(examTimestamp, true);
-            } else {
-                alert(`⚠ CHEATING STRIKE ${examStrikes} OF 3!\n\nYou switched tabs or left the examination window. Reaching 3 strikes will automatically terminate and submit your exam.`);
-                renderFeed();
-            }
-        }
-
-        // --- PERFECT SCORE CELEBRATION AUDIO & OVERLAY (20s) ---
+        // --- PERFECT SCORE CELEBRATION ---
         let celebrationAudio = null;
         let celebrationCountdownInterval = null;
-        let celebrationTotalTimeout = null;
+        let celebrationAudioTimeout = null;
+        let pendingPerfectScoreReview = null;
 
-        function playCelebrationAudio20s() {
-            try {
+        function triggerPerfectScoreCelebration(examTitle, scoreStr, answersDetail = []) {
+            const overlay = document.getElementById('celebration-overlay');
+            const timerNum = document.getElementById('celebration-timer-num');
+            const titleEl = document.getElementById('celebration-title');
+            
+            titleEl.innerHTML = `🏆 PERFECT SCORE ACHIEVED! 🏆<br><span style="font-size:18px; color:#fff;">${escapeHtml(examTitle)} (${escapeHtml(scoreStr)})</span>`;
+            overlay.classList.remove('hidden');
+            pendingPerfectScoreReview = {
+                title: `${examTitle} — Perfect Score!`,
+                scoreStr,
+                correctCount: answersDetail.length,
+                totalQuestions: answersDetail.length,
+                strikes: examStrikes,
+                answersDetail
+            };
+
+            let secondsLeft = 10;
+            timerNum.innerText = secondsLeft;
+
+            if (celebrationAudio) {
+                celebrationAudio.pause();
+            }
+            celebrationAudio = new Audio('celebration-victory.mp3');
+            celebrationAudio.currentTime = 0;
+            celebrationAudio.play().catch(err => {
+                console.log("Celebration audio note:", err);
+            });
+
+            if (celebrationAudioTimeout) clearTimeout(celebrationAudioTimeout);
+            celebrationAudioTimeout = setTimeout(() => {
                 if (celebrationAudio) {
                     celebrationAudio.pause();
                     celebrationAudio.currentTime = 0;
                 }
-                celebrationAudio = new Audio('celebration-theme.mp3');
-                celebrationAudio.currentTime = 0;
-                celebrationAudio.play().catch(err => console.warn("Celebration audio blocked/missing:", err));
+            }, 20000);
 
-                setTimeout(() => {
-                    if (celebrationAudio && !celebrationAudio.paused) {
-                        celebrationAudio.pause();
-                        celebrationAudio.currentTime = 0;
-                    }
-                }, 20000);
-            } catch (e) {
-                console.warn("Celebration audio error:", e);
-            }
-        }
-
-        function runPerfectScoreCelebration(submitCallback) {
-            const overlay = document.getElementById('celebration-overlay');
-            const timerNumEl = document.getElementById('celebration-timer-num');
-
-            overlay.classList.remove('hidden');
-            playCelebrationAudio20s();
-
-            let countdown = 10;
-            timerNumEl.innerText = countdown;
-
+            if (celebrationCountdownInterval) clearInterval(celebrationCountdownInterval);
             celebrationCountdownInterval = setInterval(() => {
-                countdown--;
-                if (countdown > 0) {
-                    timerNumEl.innerText = countdown;
+                secondsLeft--;
+                if (secondsLeft > 0) {
+                    timerNum.innerText = secondsLeft;
                 } else {
                     clearInterval(celebrationCountdownInterval);
-                    timerNumEl.innerText = "0";
+                    overlay.classList.add('hidden');
+                    if (pendingPerfectScoreReview) {
+                        const reviewData = pendingPerfectScoreReview;
+                        pendingPerfectScoreReview = null;
+                        openQuizReviewModal(reviewData);
+                    }
                 }
             }, 1000);
-
-            celebrationTotalTimeout = setTimeout(async () => {
-                overlay.classList.add('hidden');
-                await submitCallback();
-            }, 10000);
         }
 
-        async function submitStudentExam(examTimestamp, autoSubmitted = false) {
-            clearAllExamTimers();
+        function handleCheatingStrike() {
+            if (!currentExamSession || currentExamSession.role !== 'student' || !activeExamTimestampForTracker) return;
+            if (currentExamSession.identifier === "ADMIN") return;
 
-            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
-            if (!exam || !exam.questions) return;
+            const now = Date.now();
+            if (now < examTrackerArmedAt) return;
+            if (strikeAlertInProgress) return;
+            if (now - lastStrikeTimestamp < 1200) return;
 
-            if (activeQuizRuntimeState && activeQuizRuntimeState.examTimestamp === Number(examTimestamp)) {
-                activeQuizRuntimeState.questions.forEach(item => {
-                    const origIdx = item.originalIndex;
-                    const q = item.q;
-                    if (q.type === 'mc' || q.type === 'tf') {
-                        const checked = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]:checked`);
-                        if (checked) activeQuizRuntimeState.answers[origIdx] = checked.value;
-                    } else if (q.type === 'enumeration') {
-                        const inputEl = document.querySelector(`input[name="exam_q_${examTimestamp}_${origIdx}"]`);
-                        if (inputEl) activeQuizRuntimeState.answers[origIdx] = inputEl.value.trim();
-                    }
-                });
-            }
+            strikeAlertInProgress = true;
+            lastStrikeTimestamp = now;
+            examStrikes++;
 
-            let correctCount = 0;
-            let wrongCount = 0;
-            let wrongDetails = [];
-            const reviewEntries = [];
-
-            exam.questions.forEach((q, idx) => {
-                let studentAns = activeQuizRuntimeState
-                    ? (activeQuizRuntimeState.answers[idx] || "")
-                    : "";
-
-                if (!studentAns) {
-                    if (q.type === 'mc' || q.type === 'tf') {
-                        let checked = document.querySelector(`input[name="exam_q_${examTimestamp}_${idx}"]:checked`);
-                        if (checked) studentAns = checked.value;
-                    } else if (q.type === 'enumeration') {
-                        let inputEl = document.querySelector(`input[name="exam_q_${examTimestamp}_${idx}"]`);
-                        if (inputEl) studentAns = inputEl.value.trim();
-                    }
-                }
-
-                const isCorrect = evaluateSingleQuestionAnswer(q, studentAns);
-                const formatAnswerText = (ansVal) => {
-                    if (!ansVal) return "(No answer)";
-                    if (q.type === 'mc' && Array.isArray(q.options)) {
-                        const letterIdx = ansVal.toUpperCase().charCodeAt(0) - 65;
-                        const optLabel = q.options[letterIdx];
-                        return optLabel ? `${ansVal.toUpperCase()}. ${optLabel}` : ansVal;
-                    }
-                    return ansVal;
-                };
-
-                if (isCorrect) {
-                    correctCount++;
-                } else {
-                    wrongCount++;
-                    wrongDetails.push(`Q${idx + 1}: ${studentAns || "No answer"}`);
-                }
-
-                reviewEntries.push({
-                    num: idx + 1,
-                    questionText: q.text,
-                    isCorrect,
-                    studentDisplay: formatAnswerText(studentAns),
-                    correctDisplay: formatAnswerText(q.ans)
-                });
-            });
-
-            const totalQuestions = exam.questions.length;
-            const scoreStr = `${correctCount} / ${totalQuestions}`;
-            const isPerfectScore = (totalQuestions > 0 && correctCount === totalQuestions);
-
-            const finalizeSubmission = async () => {
-                if (currentExamSession.identifier !== "ADMIN") {
-                    const submissionRecord = {
-                        exam_timestamp: Number(examTimestamp),
-                        student_id: currentExamSession.identifier,
-                        student_name: currentExamSession.name,
-                        section_code: currentExamSession.sectionCode || 'BTVTED-1K2',
-                        score: scoreStr,
-                        correct: correctCount,
-                        wrong: wrongDetails.join(" | "),
-                        strikes: examStrikes,
-                        timestamp: Date.now()
-                    };
-
-                    const { error } = await supabaseClient.from('submissions').insert([submissionRecord]);
-                    if (error) {
-                        console.error("Error submitting score to Supabase:", error);
-                        alert("⚠ Failed to submit score to cloud server. Check internet/Supabase connection.");
-                        return;
-                    }
-                }
-
-                const summaryHtml = `
-                    <div style="font-size:15px; font-weight:bold; color:#fff;">${escapeHtml(exam.title)}</div>
-                    <div style="font-size:13px; color:#a3e635; margin-top:4px;">
-                        Score: <strong>${escapeHtml(scoreStr)}</strong> (${totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0}%) • Strikes: <strong>${examStrikes} / 3</strong>
-                    </div>
-                    <div style="font-size:11px; color:#ccc; margin-top:3px;">${autoSubmitted ? "Auto-submitted (Timer / Strikes)." : "Submitted successfully."}</div>
-                `;
-                const itemsHtml = reviewEntries.map(entry => `
-                    <div style="background:#161616; border:1px solid ${entry.isCorrect ? '#2a9d8f' : '#9b2226'}; border-radius:8px; padding:10px 12px; margin-bottom:8px; font-size:12px;">
-                        <div style="font-weight:bold; color:#fff; margin-bottom:4px;">Q${entry.num}: ${escapeHtml(entry.questionText)}</div>
-                        <div style="color:${entry.isCorrect ? '#a3e635' : '#ff6b6b'};">
-                            ${entry.isCorrect ? '✓' : '✕'} Your Answer: <strong>${escapeHtml(entry.studentDisplay)}</strong>
-                        </div>
-                        <div style="color:#d1a954; margin-top:2px;">
-                            Correct Answer: <strong>${escapeHtml(entry.correctDisplay)}</strong>
-                        </div>
-                    </div>
-                `).join('');
-
-                openQuizReviewModal(summaryHtml, itemsHtml);
-
-                activeExamTimestampForTracker = null;
-                activeQuizRuntimeState = null;
-                currentExamSession.selectedQuizTimestamp = null;
-                await fetchDataFromCloud(true);
-            };
-
-            if (isPerfectScore && !autoSubmitted) {
-                runPerfectScoreCelebration(finalizeSubmission);
+            if (examStrikes >= 3) {
+                alert("✤ 3 CHEATING STRIKES REACHED! You left the examination tab or window 3 times. Your examination is being automatically submitted. ✤");
+                strikeAlertInProgress = false;
+                submitStudentExam(activeExamTimestampForTracker);
             } else {
-                await finalizeSubmission();
+                alert(`✤ CHEATING VIOLATION WARNING! Strike ${examStrikes} of 3.\n\nSwitching tabs or leaving the exam window is not allowed. On Strike 3, your exam will be auto-submitted. ✤`);
+                strikeAlertInProgress = false;
+                renderFeed();
             }
         }
 
-        // --- POST PUBLISHING (ADMIN + ANONYMOUS CONFESSIONS) ---
+        document.addEventListener("visibilitychange", function() {
+            if (document.hidden) {
+                handleCheatingStrike();
+            }
+        });
+
+        window.addEventListener("blur", function() {
+            if (currentExamSession && currentExamSession.role === 'student' && activeExamTimestampForTracker) {
+                setTimeout(() => {
+                    if (!document.hasFocus()) {
+                        handleCheatingStrike();
+                    }
+                }, 180);
+            }
+        });
+
+        // --- PUBLISH POSTS & ANONYMOUS CONFESSIONS (WITH DEVICE BLOCK & QUOTA CHECK) ---
         async function publishPost() {
-            const pubBtn = document.querySelector('#post-box-body button[onclick="publishPost()"]');
-            return await runGuardedAsyncAction('publish_post_item', async () => {
+            const pubBtn = document.querySelector('#post-box button[onclick="publishPost()"]');
+            return await runGuardedAsyncAction('publish_post', async () => {
                 return await _executePublishPost();
             }, {
                 btn: pubBtn,
                 busyLabel: "Publishing...",
-                overlayMessage: "Publishing to server..."
+                overlayMessage: "Publishing post..."
             });
         }
 
         async function _executePublishPost() {
             const cat = document.getElementById('post-category').value;
-            let text = "", authorName = "", authorId = "";
+            let textVal = "";
 
             if (cat === 'CONFESSIONS') {
-                text = document.getElementById('confession-text').value.trim();
-                if (!text) return;
+                textVal = document.getElementById('confession-text').value.trim();
+                if (!textVal) return alert("Please enter your confession before publishing!");
 
-                const wordCount = countWords(text);
+                const wordCount = countWords(textVal);
                 if (wordCount > MAX_CONFESSION_WORDS) {
-                    alert(`Confessions are limited to a maximum of ${MAX_CONFESSION_WORDS} words. Yours currently has ${wordCount} words.`);
-                    return;
+                    return alert(`Confessions must be ${MAX_CONFESSION_WORDS} words or fewer. Current word count: ${wordCount} words.`);
                 }
 
                 if (!isUserAdmin) {
                     const isIncognito = await detectIncognitoMode();
                     if (isIncognito) {
-                        alert("🚫 Private / Incognito browsing is disabled for posting confessions.\n\nPlease use your regular browser window.");
-                        return;
+                        return alert("🚫 Anonymous confessions cannot be submitted from Incognito/Private browsing mode.");
                     }
 
                     const fpHash = await computeHardwareFingerprint();
                     const existingBinding = await fetchBindingForCurrentDevice(fpHash);
+
                     if (existingBinding && isDeviceBindingBlocked(existingBinding)) {
-                        alert(`🚫 THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA\n\nContact the Developer if you believe this is a mistake.`);
-                        return;
+                        return alert(`THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA\n\nPosting confessions from this device is disabled. Contact the Developer if you believe this is a mistake.`);
                     }
 
-                    const saved = getSavedStudentIdentity();
-                    if (!saved || !saved.studentId) {
-                        alert("Please enter your Full Name to verify your identity before posting an anonymous confession.");
-                        const inputName = await showCustomPromptDialog({
-                            title: "Confession Identity Verification",
-                            message: "Enter your Full Name (First Last or Last, First):",
-                            placeholder: "Your Full Name..."
-                        });
-                        if (!inputName) return;
+                    const { data: allConfessions, error: confFetchErr } = await supabaseClient
+                        .from('posts')
+                        .select('id, timestamp, text, author, author_name, section_code, time')
+                        .eq('category', 'CONFESSIONS');
 
-                        let matches = await lookupStudentMatchesByInput(inputName);
-                        if (matches.length === 0) {
-                            alert("Name not found in registered section rosters. Only registered members may post confessions.");
-                            return;
+                    if (confFetchErr) {
+                        return alert("Could not verify confession limit right now. Please try again.");
+                    }
+
+                    let matchedStudent = null;
+                    const saved = getSavedStudentIdentity();
+                    if (saved && saved.studentId) {
+                        matchedStudent = await lookupStudentInCloud(saved.sectionCode, saved.studentId);
+                    }
+
+                    if (!matchedStudent) {
+                        if (existingBinding && existingBinding.author) {
+                            matchedStudent = await lookupStudentInCloud(existingBinding.section_code || 'ALL', existingBinding.author);
                         }
-                        let matchedStudent = matches[0];
-                        if (matches.length > 1) {
-                            const idConfirm = await showCustomPromptDialog({
+                    }
+
+                    if (!matchedStudent) {
+                        const nameInput = await showCustomPromptDialog({
+                            title: "Student Verification (Confessions)",
+                            message: `To keep confessions fair, each student is limited to ${MAX_CONFESSIONS_PER_STUDENT} confessions.\n\nEnter your registered Full Name:`,
+                            placeholder: "Full Name (e.g. Juan Dela Cruz or Dela Cruz, Juan)..."
+                        });
+                        if (!nameInput) return;
+
+                        const matches = await lookupStudentMatchesByInput(nameInput);
+                        if (matches.length === 0) {
+                            return alert("Name not found in any registered section. Only registered students can post confessions.");
+                        } else if (matches.length === 1) {
+                            matchedStudent = matches[0];
+                        } else {
+                            const idInput = await showCustomPromptDialog({
                                 title: "Dual Verification Required",
-                                message: "Multiple members matched that name. Enter your ID Number:",
-                                placeholder: "Enter ID Number..."
+                                message: "Multiple students matched that name. Enter your Student ID Number:",
+                                placeholder: "Enter Student ID Number..."
                             });
-                            if (!idConfirm) return;
-                            matchedStudent = matches.find(m => String(m.student_id).toLowerCase() === idConfirm.trim().toLowerCase());
+                            if (!idInput) return;
+                            matchedStudent = matches.find(m => String(m.student_id).toLowerCase() === idInput.trim().toLowerCase());
                             if (!matchedStudent) {
-                                alert("ID Number verification failed.");
-                                return;
+                                return alert("Student ID Number did not match.");
                             }
                         }
+                    }
 
-                        const deviceCheck = await verifyAndBindStudentDevice(matchedStudent, "post confessions");
-                        if (!deviceCheck.allowed) {
-                            alert(deviceCheck.reason);
-                            return;
-                        }
+                    const deviceCheck = await verifyAndBindStudentDevice(matchedStudent, "post confessions");
+                    if (!deviceCheck.allowed) {
+                        return alert(deviceCheck.reason);
+                    }
+                    saveStudentIdentity(matchedStudent);
 
-                        saveStudentIdentity(matchedStudent);
-                        authorId = matchedStudent.student_id;
-                        authorName = matchedStudent.full_name;
+                    const studentConfessions = (allConfessions || []).filter(
+                        c => String(c.author) === String(matchedStudent.student_id)
+                    );
+
+                    if (studentConfessions.length >= MAX_CONFESSIONS_PER_STUDENT) {
+                        return alert(`CONFESSION LIMIT REACHED (${MAX_CONFESSIONS_PER_STUDENT}/${MAX_CONFESSIONS_PER_STUDENT})\n\n${matchedStudent.full_name} has already submitted the maximum ${MAX_CONFESSIONS_PER_STUDENT} confessions.`);
+                    }
+
+                    const now = new Date();
+                    const confessionRecord = {
+                        category: 'CONFESSIONS',
+                        type: 'post',
+                        author: matchedStudent.student_id,
+                        author_name: matchedStudent.full_name,
+                        section_code: matchedStudent.section_code || 'BTVTED-1K2',
+                        text: textVal,
+                        timestamp: now.getTime(),
+                        time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
+                    };
+
+                    const { error } = await supabaseClient.from('posts').insert([confessionRecord]);
+                    if (error) {
+                        alert("Failed to publish confession: " + error.message);
                     } else {
-                        const matchedStudent = await lookupStudentInCloud(saved.sectionCode, saved.studentId);
-                        if (!matchedStudent) {
-                            alert("Verified profile not found.");
-                            return;
+                        document.getElementById('confession-text').value = "";
+                        const counterEl = document.getElementById('word-count-display');
+                        if (counterEl) {
+                            counterEl.innerText = "Words: 0 / 35";
+                            counterEl.style.color = "#aaa";
                         }
-                        const deviceCheck = await verifyAndBindStudentDevice(matchedStudent, "post confessions");
-                        if (!deviceCheck.allowed) {
-                            alert(deviceCheck.reason);
-                            return;
-                        }
-                        authorId = matchedStudent.student_id;
-                        authorName = matchedStudent.full_name;
+                        await fetchDataFromCloud(true);
+                        alert(`Anonymous confession published! (${studentConfessions.length + 1} of ${MAX_CONFESSIONS_PER_STUDENT} used)`);
                     }
-
-                    const startOfDay = new Date();
-                    startOfDay.setHours(0, 0, 0, 0);
-                    const { data: todayConfessions, error: confErr } = await supabaseClient
-                        .from('posts')
-                        .select('timestamp')
-                        .eq('category', 'CONFESSIONS')
-                        .eq('author', authorId)
-                        .gte('timestamp', startOfDay.getTime());
-
-                    if (!confErr && Array.isArray(todayConfessions) && todayConfessions.length >= MAX_CONFESSIONS_PER_STUDENT) {
-                        alert(`You have reached the limit of ${MAX_CONFESSIONS_PER_STUDENT} confessions per day. Please try again tomorrow!`);
-                        return;
-                    }
-                } else {
-                    authorId = "ADMIN";
-                    authorName = "Admin";
-                }
-            } else {
-                if (!isUserAdmin) {
-                    alert("Only the Developer can publish announcements or links.");
                     return;
                 }
-                text = document.getElementById('post-text').value.trim();
-                if (!text) return;
-                authorName = "Developer";
-                authorId = "ADMIN";
+            } else {
+                textVal = document.getElementById('post-text').value.trim();
+                if (!textVal) return alert("Please enter some content before publishing!");
+            }
+
+            if (cat === 'GC') {
+                return alert("Please use the Examination / Quiz Creator inside the E-QUIZ tab to publish quizzes.");
             }
 
             const now = new Date();
-            const timeStr = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`;
-            
-            const newPost = {
+            const postData = {
                 category: cat,
                 type: 'post',
-                author: authorId,
-                author_name: authorName,
-                text: text,
+                author: isUserAdmin ? "Developer Admin" : "Student",
+                author_name: isUserAdmin ? "Developer Admin" : "Anonymous",
+                section_code: isUserAdmin ? "ALL" : (getSavedStudentIdentity()?.sectionCode || "BTVTED-1K2"),
+                text: textVal,
                 timestamp: now.getTime(),
-                time: timeStr
+                time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
             };
 
-            const { error } = await supabaseClient.from('posts').insert([newPost]);
+            const { error } = await supabaseClient.from('posts').insert([postData]);
             if (error) {
                 alert("Failed to publish post: " + error.message);
-                return;
-            }
-
-            if (cat === 'CONFESSIONS') {
-                document.getElementById('confession-text').value = "";
-                const counterEl = document.getElementById('word-count-display');
-                if (counterEl) {
-                    counterEl.innerText = "Words: 0 / 35";
-                    counterEl.style.color = "#aaa";
-                }
-                alert("Your anonymous confession has been posted!");
             } else {
-                document.getElementById('post-text').value = "";
-            }
-            
-            await fetchDataFromCloud(true);
-        }
-
-        async function deletePost(timestamp) {
-            if (!isUserAdmin) return;
-            const { error } = await supabaseClient.from('posts').delete().eq('timestamp', timestamp);
-            if (!error) {
+                if (cat === 'CONFESSIONS') {
+                    document.getElementById('confession-text').value = "";
+                    const counterEl = document.getElementById('word-count-display');
+                    if (counterEl) {
+                        counterEl.innerText = "Words: 0 / 35";
+                        counterEl.style.color = "#aaa";
+                    }
+                } else {
+                    document.getElementById('post-text').value = "";
+                }
                 await fetchDataFromCloud(true);
             }
         }
 
-        // --- FEED RENDERER ---
+        async function deletePost(timestamp) {
+            if (!isUserAdmin) return alert("Unauthorized.");
+            if (!confirm("Are you sure you want to delete this item?")) return;
+
+            const { error } = await supabaseClient
+                .from('posts')
+                .delete()
+                .eq('timestamp', timestamp);
+
+            if (error) {
+                alert("Failed to delete item: " + error.message);
+            } else {
+                await fetchDataFromCloud(true);
+            }
+        }
+
+        function onRegistryRoleChange() {
+            const roleVal = document.getElementById('reg-role-select')?.value;
+            const secGroup = document.getElementById('reg-section-fields-group');
+            const secCodeInput = document.getElementById('reg-section-code');
+            const secNameInput = document.getElementById('reg-section-name');
+            if (!secGroup) return;
+
+            if (roleVal === 'teacher') {
+                secGroup.style.display = 'none';
+                if (secCodeInput && !activeVerifiedInviteCodeRow?.section_code) secCodeInput.value = '';
+                if (secNameInput) secNameInput.value = '';
+            } else {
+                secGroup.style.display = 'block';
+            }
+            handleRegistryNameAutoFill();
+        }
+
+        function renderRegistryPortal(feed) {
+            const codeFromUrl = pendingUrlInviteCode || activeVerifiedInviteCodeRow?.text || '';
+            const isCodeLockedFromUrl = Boolean(pendingUrlInviteCode);
+
+            let html = `
+                <h3 style="color:var(--accent); border-bottom: 1px solid #333; padding-bottom: 10px; font-family:Serif;">
+                    ✤ Class Mayor & Teacher Registration
+                </h3>
+                <div class="registry-card">
+                    <p style="font-size:12px; color:#ccc; margin-top:0; margin-bottom:14px; line-height:1.5;">
+                        Enter the <strong>Registry Invite Code</strong> issued by the Developer to unlock your registration form.
+                    </p>
+
+                    <label style="font-size:12px; color:var(--accent); font-weight:bold;">Step 1: Developer Registry Code *</label>
+                    <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px; flex-wrap:wrap;">
+                        <input type="text" id="reg-one-time-code" value="${escapeHtml(codeFromUrl)}" ${isCodeLockedFromUrl ? 'readonly' : ''} placeholder="e.g. MYR-XXXX-1234, TCH-XXXX-1234, or MTPL-XXXX-7690" style="flex:1; min-width:200px; margin-bottom:0; text-transform:uppercase; ${isCodeLockedFromUrl ? 'opacity:0.8;' : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault(); verifyAndApplyInviteCodePreview(false);}">
+                        ${!isCodeLockedFromUrl ? `<button type="button" onclick="verifyAndApplyInviteCodePreview(false)" style="background:var(--btn-bg); color:#fff; border:1px solid var(--border-color); padding:10px 14px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">Verify Code</button>` : ''}
+                    </div>
+                    <div id="reg-code-status" style="font-size:12px; margin-bottom:14px; padding:8px 10px; background:#1c1c1c; border-radius:6px; border:1px solid #333;">
+                        <span style="color:#aaa;">Enter your Developer Registry Code above to unlock the registration form.</span>
+                    </div>
+
+                    <div id="reg-step2-container" class="hidden">
+                        <label style="font-size:12px; color:var(--accent); font-weight:bold;">Register As</label>
+                        <select id="reg-role-select" onchange="onRegistryRoleChange()">
+                            <option value="mayor">Class Mayor (Section President)</option>
+                            <option value="teacher">Teacher (Instructor / Faculty)</option>
+                        </select>
+
+                        <label style="font-size:12px; color:var(--accent); font-weight:bold;">School / University Name *</label>
+                        <input type="text" id="reg-school-name" placeholder="e.g. Cebu Technological University - Main">
+
+                        <div id="reg-section-fields-group">
+                            <label style="font-size:12px; color:var(--accent); font-weight:bold;">Section Code *</label>
+                            <input type="text" id="reg-section-code" placeholder="e.g. BTVTED-1K2">
+
+                            <label style="font-size:12px; color:var(--accent); font-weight:bold;">Section Full Name (optional)</label>
+                            <input type="text" id="reg-section-name" placeholder="e.g. BTVTED 1-K2">
+                        </div>
+
+                        <label style="font-size:12px; color:var(--accent); font-weight:bold;">ID Number *</label>
+                        <input type="text" id="reg-user-id" placeholder="e.g. 1399901">
+
+                        <label style="font-size:12px; color:var(--accent); font-weight:bold;">Full Name *</label>
+                        <input type="text" id="reg-full-name" placeholder="e.g. Juan A. Dela Cruz or Dela Cruz, Juan A." oninput="handleRegistryNameAutoFill()">
+                        <div id="reg-parsed-preview" style="font-size:11px; color:#bbb; margin:-4px 0 10px 0;"></div>
+
+                        <label style="font-size:12px; color:var(--accent); font-weight:bold;">Display Nickname (auto-filled, editable)</label>
+                        <input type="text" id="reg-nickname" placeholder="e.g. Mayor Juan or Prof. Dela Cruz" oninput="this.dataset.userEdited='1'">
+
+                        <button id="registry-submit-btn" onclick="submitPortalRegistry()" style="background:#64B500; color:#111; border:none; padding:10px 18px; border-radius:6px; font-weight:bold; cursor:pointer; width:100%;">Complete Registration</button>
+                    </div>
+                </div>
+            `;
+
+            if (isUserAdmin) {
+                html += `
+                    <div class="registry-card" style="border-style:dashed;">
+                        <h4 style="margin:0 0 8px 0; color:var(--accent);">Developer: Generate Registry Invite Codes</h4>
+                        <p style="font-size:11px; color:#aaa; margin:0 0 10px 0;">
+                            Choose <strong>One-Time Use</strong> or <strong>Multiple-Use</strong>. If you pre-fill School or Section, those fields will lock on the registrant's form.
+                        </p>
+                        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap:8px; margin-bottom:8px;">
+                            <select id="dev-invite-usage-select" style="margin-bottom:0;">
+                                <option value="one_time">One-Time Use</option>
+                                <option value="multiple">Multiple-Use</option>
+                            </select>
+                            <select id="dev-invite-role-select" style="margin-bottom:0;">
+                                <option value="any">Mayor or Teacher</option>
+                                <option value="mayor">Class Mayor Only</option>
+                                <option value="teacher">Teacher Only</option>
+                            </select>
+                            <input type="text" id="dev-invite-school" placeholder="Preset School (optional)" style="margin-bottom:0;">
+                            <input type="text" id="dev-invite-section" placeholder="Preset Section (optional)" style="margin-bottom:0;">
+                        </div>
+                        <button onclick="generateOneTimeRegistryCode()" style="background:#1b4332; color:#fff; border:none; padding:8px 14px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px; margin-bottom:12px;">+ Generate Registry Code</button>
+                        <div style="font-size:12px;">
+                            ${cachedOneTimeCodes.length === 0 ? `<div style="color:#777;">No registry codes generated yet.</div>` : cachedOneTimeCodes.map(c => {
+                                const isMulti = isMultipleUseInviteCode(c);
+                                const claims = parseInviteCodeClaims(c);
+                                const statusLabel = isMulti
+                                    ? `<span style="color:#38bdf8; font-weight:bold;">MULTI-USE (${claims.length} claimed)</span>`
+                                    : (c.category === 'USED'
+                                        ? `<span style="color:#ff6b6b;">USED${c.author_name ? ' by ' + escapeHtml(c.author_name) : ''}</span>`
+                                        : `<span style="color:#a3e635; font-weight:bold;">UNUSED</span>`);
+                                const presetMeta = [
+                                    c.title ? `School: ${escapeHtml(c.title)}` : '',
+                                    c.section_code ? `Sec: ${escapeHtml(c.section_code)}` : ''
+                                ].filter(Boolean).join(' | ');
+                                const claimsListHtml = isMulti && claims.length > 0
+                                    ? `<div style="font-size:10px; color:#93c5fd; margin-top:4px; padding-left:8px; border-left:2px solid #38bdf8;">Claimed by: ${claims.map(cl => escapeHtml(cl)).join(' • ')}</div>`
+                                    : '';
+
+                                return `
+                                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:6px; padding:6px 0; border-bottom:1px solid #282828;">
+                                        <div style="flex:1; min-width:200px;">
+                                            <code style="color:#fff; background:#222; padding:2px 6px; border-radius:4px;">${escapeHtml(c.text)}</code>
+                                            <span style="font-size:11px; color:#aaa;">[${escapeHtml(c.author || 'any')}]</span>
+                                            ${presetMeta ? `<div style="font-size:10px; color:#d1a954; margin-top:2px;">${presetMeta}</div>` : ''}
+                                            ${claimsListHtml}
+                                        </div>
+                                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                            ${statusLabel}
+                                            <button data-code="${escapeHtml(c.text)}" onclick="copyInviteMagicLink(this.dataset.code)" style="background:#1d4ed8; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:10px; font-weight:bold; cursor:pointer;">Copy Link</button>
+                                            <button onclick="deleteOneTimeRegistryCode(${c.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">✕</button>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
+            feed.innerHTML = html;
+
+            if (codeFromUrl) {
+                verifyAndApplyInviteCodePreview(true);
+            }
+        }
+
+        // --- RENDER FEED ---
         function renderFeed() {
             const feed = document.getElementById('announcement-feed');
             if (!feed) return;
-            feed.innerHTML = "";
 
-            if (activeCategory === 'GC') {
-                renderAnncExamPortal(feed);
+            if (activeCategory === 'REGISTRY') {
+                renderRegistryPortal(feed);
                 return;
             }
 
@@ -6180,72 +6282,77 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
                 return;
             }
 
-            if (activeCategory === 'REGISTRY') {
-                renderRegistryPortal(feed);
+            if (activeCategory === 'GC') {
+                renderAnncExamPortal(feed);
                 return;
             }
 
             const filtered = cachedPosts.filter(p => p.category === activeCategory && p.type !== 'exam_quiz');
-
+            
             if (filtered.length === 0) {
-                feed.innerHTML = `<div style="color:#aaaaaa;">No items in ${escapeHtml(activeCategory)} yet.</div>`;
+                feed.innerHTML = `<div style="color:var(--accent); font-size:14px;">No items in ${activeCategory} yet.</div>`;
                 return;
             }
 
-            filtered.forEach(post => {
-                const itemDiv = document.createElement('div');
-                itemDiv.className = "announcement-item";
-
-                const authorDisplay = post.category === "CONFESSIONS" ? "Anonymous" : (post.author_name || "Developer");
+            feed.innerHTML = filtered.map(post => {
                 let deleteBtnHtml = isUserAdmin ? `<button class="delete-btn" onclick="deletePost(${post.timestamp})">Delete</button>` : '';
-                let formattedText = escapeHtml(post.text).replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank" style="color:#23643D;">$1</a>');
+                let displayAuthor = post.category === 'CONFESSIONS' ? "Anonymous" : (post.author_name || post.author || "Admin");
+                let formattedContent = linkifyText(post.text);
 
-                itemDiv.innerHTML = `
-                    <div class="announcement-meta">
-                        <span>${escapeHtml(authorDisplay)} • ${escapeHtml(post.time)}</span>
-                        ${deleteBtnHtml}
+                return `
+                    <div class="announcement-item">
+                        <div class="announcement-meta">
+                            <span>${escapeHtml(displayAuthor)} • ${escapeHtml(post.time || '')}</span>
+                            ${deleteBtnHtml}
+                        </div>
+                        <div class="announcement-text">${formattedContent}</div>
                     </div>
-                    <div class="announcement-text">${formattedText}</div>
                 `;
-                feed.appendChild(itemDiv);
+            }).join('');
+        }
+
+        function linkifyText(text) {
+            if (!text) return "";
+            const urlRegex = /(https?:\/\/[^\s]+)/g;
+            return escapeHtml(text).replace(urlRegex, function(url) {
+                return `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:var(--border-color); text-decoration:underline; font-weight:bold;">${url}</a>`;
             });
         }
 
-        function escapeHtml(unsafe) {
-            return String(unsafe || '').replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        function escapeHtml(str) {
+            if (!str) return "";
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
         }
 
-        // --- VANYA CHATBOT ASSISTANT ---
+        // --- VANYA ASSISTANT CHATBOT ---
         function toggleChatWindow() {
             const popup = document.getElementById('chat-popup');
             popup.classList.toggle('hidden');
+            if (!popup.classList.contains('hidden')) {
+                setTimeout(() => document.getElementById('chat-user-input')?.focus(), 50);
+            }
         }
 
         function handleChatKey(e) {
             if (e.key === 'Enter') sendVanyaMessage();
         }
 
-        function appendChatMessage(htmlContent, isUser = false) {
-            const msgBox = document.getElementById('chat-messages');
-            if (!msgBox) return;
-            const bubble = document.createElement('div');
-            bubble.className = isUser ? "chat-bubble user" : "chat-bubble";
-            bubble.innerHTML = htmlContent;
-            msgBox.appendChild(bubble);
-            msgBox.scrollTop = msgBox.scrollHeight;
-        }
-
         function switchNavTabToCategory(targetCat) {
             activeCategory = targetCat;
             document.querySelectorAll('.nav-item').forEach(item => {
                 item.classList.remove('active');
-                const txt = item.textContent || '';
+                const labelText = item.textContent || '';
                 if (
-                    (targetCat === 'GC' && txt.includes('E-QUIZ')) ||
-                    (targetCat === 'LINKS' && txt.includes('ANC.')) ||
-                    (targetCat === 'TEXT' && txt.includes('TEXT')) ||
-                    (targetCat === 'CONFESSIONS' && txt.includes('CONFESSIONS')) ||
-                    (targetCat === 'REGISTRY' && txt.includes('REGISTRY'))
+                    (targetCat === 'GC' && labelText.includes('E-QUIZ')) ||
+                    (targetCat === 'LINKS' && labelText.includes('ANC.')) ||
+                    (targetCat === 'TEXT' && labelText.includes('TEXT')) ||
+                    (targetCat === 'CONFESSIONS' && labelText.includes('CONFESSIONS')) ||
+                    (targetCat === 'REGISTRY' && labelText.includes('REGISTRY'))
                 ) {
                     item.classList.add('active');
                 }
@@ -6254,155 +6361,182 @@ ${roleChoice === 'mayor' ? 'You can now add your classmates via E-QUIZ -> Manage
         }
 
         async function sendVanyaMessage() {
-            const input = document.getElementById('chat-user-input');
-            const msg = input.value.trim();
-            if (!msg) return;
+            const inputElem = document.getElementById('chat-user-input');
+            const rawText = inputElem.value.trim();
+            if (!rawText) return;
 
-            appendChatMessage(escapeHtml(msg), true);
-            input.value = "";
+            appendChatMessage(rawText, true);
+            inputElem.value = "";
 
-            const lower = msg.toLowerCase();
+            const lower = rawText.toLowerCase();
 
-            // 1. Developer Mode Unlock
-            if (msg === SECRET_DEV_CODE) {
-                isUserAdmin = true;
-                showDevSectionsRegistry = true;
-                showDevTeachersRegistry = true;
-                devRosterUnlocked = true;
-                await fetchSectionsList();
-                await fetchStudentsForScope('ALL');
-                await fetchDataFromCloud(true);
-                adjustPostBoxVisibility();
-                appendChatMessage("Developer access verified. All management panels, teacher quiz records, and section controls are now unlocked.", false);
+            // 0. Check if user typed a Teacher's Quiz Access Code
+            const handledByQuizCode = await enterQuizViaChatbotAccessCode(rawText);
+            if (handledByQuizCode) {
                 return;
             }
 
-            // 2. Spectator / Teacher Scoreboard Secret Code
-            if (msg === SPECTATOR_SECRET_CODE) {
-                await fetchAllSubmissionsForScoreboard();
-                clearAllExamTimers();
-                activeQuizRuntimeState = null;
-                activeExamTimestampForTracker = null;
-                const teacherProfile = getActiveTeacherProfile();
-                currentExamSession = { role: 'spectator', officer: teacherProfile || null };
-                switchNavTabToCategory('GC');
-                renderFeed();
-                appendChatMessage(
-                    teacherProfile && !isUserAdmin
-                        ? `Opening Scoreboard for quizzes created by <strong>${escapeHtml(teacherProfile.full_name)}</strong>.`
-                        : "Opening Section-Separated Quiz Scoreboard.",
-                    false
-                );
-                return;
-            }
-
-            // 3. Developer Device Registry Command
-            if (lower === DEV_DEVICE_REGISTRY_CODE) {
-                if (!isUserAdmin) {
-                    appendChatMessage("This command requires Developer mode.", false);
-                    return;
-                }
-                showDevDeviceRegistry = true;
-                await refreshDeviceBindingsFromCloud('ALL');
-                switchNavTabToCategory('GC');
-                renderFeed();
-                appendChatMessage("Developer Device Registry unlocked below.", false);
-                return;
-            }
-
-            // 4. Developer Sections Registry Command
-            if (lower === DEV_SECTIONS_REGISTRY_CODE) {
-                if (!isUserAdmin) {
-                    appendChatMessage("This command requires Developer mode.", false);
-                    return;
-                }
-                showDevSectionsRegistry = true;
-                await fetchSectionsList();
-                await fetchOneTimeCodesFromCloud();
-                switchNavTabToCategory('REGISTRY');
-                renderFeed();
-                appendChatMessage("Developer Sections & Invite Codes panel opened in <strong>REGISTRY</strong>.", false);
-                return;
-            }
-
-            // 5. Developer Teachers Registry Command
-            if (lower === DEV_TEACHERS_REGISTRY_CODE) {
-                if (!isUserAdmin) {
-                    appendChatMessage("This command requires Developer mode.", false);
-                    return;
-                }
-                showDevTeachersRegistry = true;
-                await fetchTeachersList();
-                switchNavTabToCategory('REGISTRY');
-                renderFeed();
-                appendChatMessage("Developer Registered Teachers panel opened in <strong>REGISTRY</strong>.", false);
-                return;
-            }
-
-            // 6. Developer Roster Command
-            if (lower === DEV_ROSTER_COMMAND_CODE) {
-                if (!isUserAdmin) {
-                    appendChatMessage("This command requires Developer mode.", false);
-                    return;
-                }
-                devRosterUnlocked = true;
-                await fetchSectionsList();
-                await fetchStudentsForScope('ALL');
-                await refreshDeviceBindingsFromCloud('ALL');
-                activeCategory = 'ROSTER';
-                document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
-                adjustPostBoxVisibility();
-                renderFeed();
-                appendChatMessage("Developer Section Roster & Officer Management opened.", false);
-                return;
-            }
-
-            // 7. Teacher Quiz Access Code Entry (with auto student & section registration)
-            const handledQuizCode = await enterQuizViaChatbotAccessCode(msg);
-            if (handledQuizCode) return;
-
-            // 8. Self-Unbind Current Device
-            if (lower === "unbind device" || lower === "reset device" || lower === "remove my device") {
-                appendChatMessage("Checking and unbinding this device...", false);
+            // 0b. Self-unbind current device command
+            if (lower === "unbind device" || lower === "unbind my device") {
                 const result = await selfUnbindCurrentDevice();
                 appendChatMessage(result.message, false);
                 return;
             }
 
-            // 9. Randomizer Wheel
-            if (lower.includes("wheel") || lower.includes("spin") || lower.includes("random")) {
-                appendChatMessage("Opening the Randomizer Wheel! You can spin with section last names or create custom wheels.", false);
+            // 1. Developer secret code
+            if (rawText === SECRET_DEV_CODE) {
+                isUserAdmin = true;
+                devRosterUnlocked = false;
+                await fetchSectionsList();
+                await fetchStudentsForScope('ALL');
+                await refreshDeviceBindingsFromCloud('ALL');
+                await fetchAllSubmissionsForScoreboard();
+                await fetchOneTimeCodesFromCloud();
+                adjustPostBoxVisibility();
+                renderFeed();
+                appendChatMessage("Developer access granted! Admin controls, all sections, and all scoreboards are now active.", false);
+                return;
+            }
+
+            // 2. Developer Device Registry code
+            if (lower === DEV_DEVICE_REGISTRY_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before opening the Device Registry.", false);
+                    return;
+                }
+                await refreshDeviceBindingsFromCloud('ALL');
+                showDevDeviceRegistry = true;
+                switchNavTabToCategory('GC');
+                renderFeed();
+                appendChatMessage(`Opened the <strong>Developer Device Registry</strong> (${cachedDeviceBindings.length} bound devices).`, false);
+                return;
+            }
+
+            // 2b. Developer Sections Registry code
+            if (lower === DEV_SECTIONS_REGISTRY_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before opening the Sections Registry.", false);
+                    return;
+                }
+                await fetchSectionsList();
+                showDevSectionsRegistry = true;
+                switchNavTabToCategory('GC');
+                renderFeed();
+                appendChatMessage(`Opened the <strong>Developer Registered Sections & Schools</strong> (${cachedSections.length} sections).`, false);
+                return;
+            }
+
+            // 2c. Developer Teachers Registry code
+            if (lower === DEV_TEACHERS_REGISTRY_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before opening the Teachers Registry.", false);
+                    return;
+                }
+                await fetchTeachersList();
+                showDevTeachersRegistry = true;
+                switchNavTabToCategory('GC');
+                renderFeed();
+                appendChatMessage(`Opened the <strong>Developer Registered Teachers</strong> (${cachedTeachers.length} teachers).`, false);
+                return;
+            }
+
+            // 2d. Developer Section Roster code
+            if (lower === DEV_ROSTER_COMMAND_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before opening the Section Roster.", false);
+                    return;
+                }
+                devRosterUnlocked = true;
+                await openManageSectionRosterFromQuiz();
+                appendChatMessage("Opened the <strong>Section Roster & Officer Management</strong> portal.", false);
+                return;
+            }
+
+            // 2e. Developer Confessions filter code
+            if (lower === DEV_CONFESSIONS_COMMAND_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before viewing confessions.", false);
+                    return;
+                }
+                const navConf = document.querySelectorAll('.nav-item')[3];
+                filterCategory('CONFESSIONS', navConf || null);
+                appendChatMessage("Switched to <strong>CONFESSIONS</strong>.", false);
+                return;
+            }
+
+            // 3. Scoreboard spectator code
+            if (rawText === SPECTATOR_SECRET_CODE) {
+                await fetchAllSubmissionsForScoreboard();
+                const teacherProfile = getActiveTeacherProfile();
+                currentExamSession = { role: 'spectator', officer: teacherProfile || null };
+                switchNavTabToCategory('GC');
+                renderFeed();
+                appendChatMessage("Scoreboard view activated! You can now inspect examination results.", false);
+                return;
+            }
+
+            // 4. Spinning wheel trigger
+            if (
+                lower === "wheel" ||
+                lower === "spin" ||
+                lower === "randomizer" ||
+                lower === "spin wheel" ||
+                lower === "open wheel" ||
+                lower.includes("wheel") ||
+                lower.includes("spin")
+            ) {
+                appendChatMessage("Opening the Randomizer Wheel! 🎡", false);
                 openWheelModal();
                 return;
             }
 
-            // 10. Confession Word Limit Helper
-            if (lower.includes("confession") || lower.includes("anonymous")) {
-                appendChatMessage("To post an anonymous confession, go to <strong>CONFESSIONS</strong> in the menu (up to 35 words, max 4 per day).", false);
-                return;
-            }
-
-            // 11. General Help Reply
-            appendChatMessage("I can help you enter quizzes via a <strong>Quiz Access Code</strong> (just paste the code here!), open the <strong>Randomizer Wheel</strong>, or unbind your device (type <code>unbind device</code>).", false);
+            // 5. General greetings and help
+            setTimeout(() => {
+                let reply = "I can help you navigate the portal! Type a <strong>Teacher Quiz Access Code</strong> to register & enter a quiz, type <strong>wheel</strong> to open the randomizer wheel, or type <strong>unbind device</strong> to unlink this device.";
+                if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey") || lower.includes("привет")) {
+                    reply = "Привет! 👋 Need to enter a quiz with an access code, spin the wheel, or check announcements?";
+                } else if (lower.includes("quiz") || lower.includes("exam")) {
+                    reply = "Type your <strong>Teacher's Quiz Access Code</strong> right here in chat to enter the quiz, or open the <strong>✤ E-QUIZ</strong> tab!";
+                } else if (lower.includes("confession")) {
+                    reply = `Open the <strong>CONFESSIONS</strong> tab to submit an anonymous confession (up to ${MAX_CONFESSION_WORDS} words, max ${MAX_CONFESSIONS_PER_STUDENT} per student).`;
+                }
+                appendChatMessage(reply, false);
+            }, 350);
         }
 
-        // --- CHECK URL INVITE CODE ON LOAD (?code=...) ---
-        (async function checkUrlInviteCodeOnLoad() {
+        function appendChatMessage(text, isUser) {
+            const container = document.getElementById('chat-messages');
+            const bubble = document.createElement('div');
+            bubble.className = `chat-bubble ${isUser ? 'user' : ''}`;
+            bubble.innerHTML = isUser ? escapeHtml(text) : text;
+            container.appendChild(bubble);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // --- MAGIC INVITE LINK (?code=...) HANDLER ---
+        (function checkMagicInviteUrlOnLoad() {
             try {
                 const params = new URLSearchParams(window.location.search);
-                const codeFromUrl = (params.get('code') || '').trim().toUpperCase();
-                if (codeFromUrl) {
-                    pendingUrlInviteCode = codeFromUrl;
-                    await fetchSectionsList();
-                    activeCategory = 'REGISTRY';
-                    document.getElementById('login-screen').classList.add('hidden');
-                    document.getElementById('dashboard-screen').classList.remove('hidden');
-                    adjustPostBoxVisibility();
-                    renderFeed();
-                    await verifyAndApplyInviteCodePreview(true);
+                const codeParam = (params.get('code') || '').trim().toUpperCase();
+                if (codeParam) {
+                    pendingUrlInviteCode = codeParam;
+                    if (window.history && window.history.replaceState) {
+                        const cleanUrl = window.location.pathname + window.location.hash;
+                        window.history.replaceState({}, document.title, cleanUrl);
+                    }
+                    window.addEventListener('DOMContentLoaded', () => {
+                        const loginCard = document.querySelector('#login-screen .login-card');
+                        if (loginCard && !document.getElementById('invite-link-notice')) {
+                            const notice = document.createElement('div');
+                            notice.id = 'invite-link-notice';
+                            notice.style.cssText = "background:rgba(163,230,53,0.15); border:1px solid #a3e635; color:#a3e635; padding:8px 12px; border-radius:12px; font-size:12px; font-weight:bold; margin-bottom:14px;";
+                            notice.innerHTML = `Invite Code <code>${escapeHtml(codeParam)}</code> detected! Click <strong>ENTER</strong> to open registration.`;
+                            loginCard.insertBefore(notice, loginCard.firstChild);
+                        }
+                    });
                 }
             } catch (e) {
-                console.warn("URL invite code check skipped:", e);
+                console.warn("Invite URL check skipped:", e);
             }
         })();
     </script>
