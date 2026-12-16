@@ -1520,6 +1520,7 @@
         let cachedAllSubmissions = [];
         let cachedDeviceBindings = [];
         let cachedOneTimeCodes = [];
+        let cachedDailyAttendance = [];
         const unlockedChatbotQuizPins = new Set();
         let realTimeSubscription = null;
         let currentExamSession = null;
@@ -2003,6 +2004,205 @@
                 console.error("Failed to fetch registry codes:", e);
             }
             return [];
+        }
+
+
+        // --- DAILY ATTENDANCE & TEACHER ROSTER SECTION-GATING HELPERS ---
+        function getLocalDateKey(input = null) {
+            const d = input instanceof Date ? input : (input ? new Date(Number(input) || input) : new Date());
+            if (isNaN(d.getTime())) return '';
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${yyyy}-${mm}-${dd}`;
+        }
+
+        function parseAttendancePayload(row) {
+            if (!row) return { absentIds: [], absentNames: {}, markedBy: '' };
+            try {
+                const parsed = JSON.parse(row.text || '{}');
+                return {
+                    absentIds: Array.isArray(parsed.absentIds) ? parsed.absentIds.map(String) : [],
+                    absentNames: (parsed.absentNames && typeof parsed.absentNames === 'object') ? parsed.absentNames : {},
+                    markedBy: parsed.markedBy || row.author_name || ''
+                };
+            } catch (e) {
+                return { absentIds: [], absentNames: {}, markedBy: row.author_name || '' };
+            }
+        }
+
+        async function fetchDailyAttendanceForScope(sectionCode = null, dateKey = null) {
+            try {
+                let query = supabaseClient
+                    .from('posts')
+                    .select('id, timestamp, category, type, author, author_name, section_code, title, text, time')
+                    .eq('type', 'daily_attendance')
+                    .order('timestamp', { ascending: false });
+
+                if (sectionCode && sectionCode !== 'ALL') {
+                    query = query.eq('section_code', sectionCode);
+                }
+                if (dateKey) {
+                    query = query.eq('category', dateKey);
+                }
+
+                const { data, error } = await query;
+                if (!error && Array.isArray(data)) {
+                    if (!sectionCode || sectionCode === 'ALL') {
+                        if (!dateKey) {
+                            cachedDailyAttendance = data;
+                        } else {
+                            cachedDailyAttendance = [
+                                ...cachedDailyAttendance.filter(r => r.category !== dateKey),
+                                ...data
+                            ];
+                        }
+                    } else {
+                        cachedDailyAttendance = [
+                            ...cachedDailyAttendance.filter(r => !(r.section_code === sectionCode && (!dateKey || r.category === dateKey))),
+                            ...data
+                        ];
+                    }
+                    return data;
+                }
+            } catch (e) {
+                console.warn("Daily attendance fetch error:", e);
+            }
+            return [];
+        }
+
+        function getAttendanceRecordForSectionAndDate(sectionCode, dateKey) {
+            if (!sectionCode || !dateKey) return null;
+            return cachedDailyAttendance.find(
+                r => String(r.section_code || '').toUpperCase() === String(sectionCode).toUpperCase() && r.category === dateKey
+            ) || null;
+        }
+
+        async function isStudentMarkedAbsentOnDate(studentId, sectionCode, dateKey = null) {
+            const targetDate = dateKey || getLocalDateKey();
+            if (!studentId || !sectionCode || sectionCode === 'ALL') return { absent: false, record: null };
+
+            let record = getAttendanceRecordForSectionAndDate(sectionCode, targetDate);
+            if (!record) {
+                const fetched = await fetchDailyAttendanceForScope(sectionCode, targetDate);
+                record = fetched[0] || null;
+            }
+            if (!record) return { absent: false, record: null };
+
+            const parsed = parseAttendancePayload(record);
+            const isAbsent = parsed.absentIds.includes(String(studentId));
+            return { absent: isAbsent, record, parsed };
+        }
+
+        async function toggleStudentAbsentToday(studentId, studentName, sectionCode) {
+            const canMark = isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'mayor');
+            if (!canMark) {
+                alert("Only the Class Mayor (or Developer) can mark daily attendance.");
+                return;
+            }
+            const targetSec = sectionCode || currentOfficerSession?.section_code;
+            if (!targetSec || targetSec === 'ALL') {
+                alert("Please select a specific section first before marking attendance.");
+                return;
+            }
+
+            const todayKey = getLocalDateKey();
+            const cleanId = String(studentId);
+            const markedBy = isUserAdmin
+                ? 'Developer Admin'
+                : `${currentOfficerSession.full_name} (Class Mayor)`;
+
+            await runGuardedAsyncAction(`toggle_absent_${cleanId}_${todayKey}`, async () => {
+                const latestRows = await fetchDailyAttendanceForScope(targetSec, todayKey);
+                const existingRow = latestRows[0] || null;
+                const parsed = parseAttendancePayload(existingRow);
+
+                const idSet = new Set(parsed.absentIds);
+                const namesMap = { ...parsed.absentNames };
+                let nowAbsent = false;
+
+                if (idSet.has(cleanId)) {
+                    idSet.delete(cleanId);
+                    delete namesMap[cleanId];
+                    nowAbsent = false;
+                } else {
+                    idSet.add(cleanId);
+                    namesMap[cleanId] = studentName;
+                    nowAbsent = true;
+                }
+
+                const payloadText = JSON.stringify({
+                    absentIds: Array.from(idSet),
+                    absentNames: namesMap,
+                    markedBy,
+                    updatedAt: Date.now()
+                });
+
+                const now = new Date();
+                const timeLabel = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`;
+
+                if (existingRow) {
+                    const { error } = await supabaseClient
+                        .from('posts')
+                        .update({
+                            author: isUserAdmin ? 'ADMIN' : String(currentOfficerSession.student_id),
+                            author_name: markedBy,
+                            text: payloadText,
+                            time: timeLabel
+                        })
+                        .eq('timestamp', existingRow.timestamp);
+
+                    if (error) {
+                        alert("Failed to update attendance: " + error.message);
+                        return;
+                    }
+                } else {
+                    const newRecord = {
+                        category: todayKey,
+                        type: 'daily_attendance',
+                        author: isUserAdmin ? 'ADMIN' : String(currentOfficerSession.student_id),
+                        author_name: markedBy,
+                        section_code: targetSec,
+                        title: `Attendance ${targetSec} (${todayKey})`,
+                        text: payloadText,
+                        timestamp: now.getTime(),
+                        time: timeLabel
+                    };
+                    const { error } = await supabaseClient.from('posts').insert([newRecord]);
+                    if (error) {
+                        alert("Failed to save attendance: " + error.message);
+                        return;
+                    }
+                }
+
+                await fetchDailyAttendanceForScope(targetSec, todayKey);
+                renderFeed();
+            });
+        }
+
+        function getTeacherQuizTakenSections(teacherProfile) {
+            if (!teacherProfile) return [];
+            const teacherExams = cachedPosts.filter(
+                p => p.type === 'exam_quiz' && doesExamBelongToTeacher(p, teacherProfile)
+            );
+            if (teacherExams.length === 0) return [];
+
+            const teacherExamTimestamps = new Set(teacherExams.map(ex => Number(ex.timestamp)));
+            const allSubs = cachedAllSubmissions.length > 0
+                ? cachedAllSubmissions
+                : teacherExams.flatMap(ex => Array.isArray(ex.submissions) ? ex.submissions : []);
+
+            const unlockedSections = new Set();
+            allSubs.forEach(sub => {
+                if (teacherExamTimestamps.has(Number(sub.exam_timestamp))) {
+                    const sec = resolveSubmissionSection(sub);
+                    if (sec && sec !== 'ALL' && sec !== 'UNASSIGNED') {
+                        unlockedSections.add(sec);
+                    }
+                }
+            });
+
+            return Array.from(unlockedSections).sort();
         }
 
         async function generateOneTimeRegistryCode(allowedRole = 'any') {
@@ -3031,9 +3231,7 @@
         function logout() {
             clearAllExamTimers();
             isUserAdmin = false;
-            showDevDeviceRegistry = false;
-            showDevSectionsRegistry = false;
-            showDevTeachersRegistry = false;
+            activeDevMenu = null;
             devRosterUnlocked = false;
             unlockedChatbotQuizPins.clear();
             currentExamSession = null;
@@ -3057,7 +3255,7 @@
                 .channel('schema-db-changes')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
                     const rowType = (payload.new && payload.new.type) || (payload.old && payload.old.type);
-                    if (rowType === 'device_binding' || rowType === 'visit_log' || rowType === 'registry_invite_code') return;
+                    if (rowType === 'device_binding' || rowType === 'visit_log' || rowType === 'registry_invite_code' || rowType === 'daily_attendance') return;
                     document.getElementById('notification-banner').classList.add('show');
                 })
                 .subscribe();
@@ -3140,7 +3338,7 @@
                 const { data: postsData, error: postsError } = await supabaseClient
                     .from('posts')
                     .select(selectCols)
-                    .not('type', 'in', '("device_binding","visit_log","registry_invite_code")')
+                    .not('type', 'in', '("device_binding","visit_log","registry_invite_code","daily_attendance")')
                     .order('timestamp', { ascending: false })
                     .limit(150);
 
@@ -3341,9 +3539,15 @@
                 );
             });
 
+            const todayAbsenceCheck = await isStudentMarkedAbsentOnDate(matchedStudent.student_id, studentSection, getLocalDateKey());
+
             let isBlockedForAnyActiveQuiz = false;
             for (let exam of sectionExams) {
                 const meta = parseExamMetadata(exam);
+                if (todayAbsenceCheck.absent && isTeacherGatedQuiz(exam, meta)) {
+                    isBlockedForAnyActiveQuiz = true;
+                    break;
+                }
                 if (meta.blockedRaw) {
                     let blockedList = meta.blockedRaw.split(',').map(name => name.trim().toLowerCase());
                     if (
@@ -3357,7 +3561,11 @@
             }
 
             if (isBlockedForAnyActiveQuiz) {
-                alert("The teacher/developer did not allow you to take this particular live quiz right now.");
+                if (todayAbsenceCheck.absent) {
+                    alert(`ABSENT TODAY (${getLocalDateKey()}):\n\nYour Class Mayor marked you ABSENT for today (${studentSection}). Students marked absent for the day cannot take a teacher's quiz.`);
+                } else {
+                    alert("The teacher/developer did not allow you to take this particular live quiz right now.");
+                }
                 return;
             }
 
@@ -3508,6 +3716,18 @@
                 currentOfficerSession = matchedStudent;
             } else {
                 currentOfficerSession = null;
+            }
+
+            const targetMeta = parseExamMetadata(targetExam);
+            if (matchedStudent.role !== 'teacher' && isTeacherGatedQuiz(targetExam, targetMeta)) {
+                const stuSec = matchedStudent.section_code || 'BTVTED-1K2';
+                const absCheck = await isStudentMarkedAbsentOnDate(matchedStudent.student_id, stuSec, getLocalDateKey());
+                if (absCheck.absent) {
+                    const msg = `🚫 Access Denied: Your Class Mayor marked you <strong>ABSENT</strong> today (${getLocalDateKey()}) in <strong>${escapeHtml(stuSec)}</strong>, so you cannot take <strong>${escapeHtml(targetExam.title)}</strong>.`;
+                    appendChatMessage(msg, false);
+                    alert(`ABSENT TODAY (${getLocalDateKey()}):\n\nYour Class Mayor marked you ABSENT for today (${stuSec}). You cannot take this teacher's quiz.`);
+                    return true;
+                }
             }
 
             const { data: mySubs } = await supabaseClient
@@ -3664,6 +3884,15 @@
                 }
             }
 
+            if (currentExamSession.identifier !== "ADMIN" && !isUserAdmin && isTeacherGatedQuiz(exam, meta)) {
+                const stuSec = currentExamSession.sectionCode || getSavedStudentIdentity()?.sectionCode || 'BTVTED-1K2';
+                const absCheck = await isStudentMarkedAbsentOnDate(currentExamSession.identifier, stuSec, getLocalDateKey());
+                if (absCheck.absent) {
+                    alert(`ABSENT TODAY (${getLocalDateKey()}):\n\nYour Class Mayor marked you ABSENT for today (${stuSec}). Students marked absent for the day cannot take a teacher's quiz.`);
+                    return;
+                }
+            }
+
             if (meta.pin && currentExamSession.identifier !== "ADMIN" && !isUserAdmin) {
                 const unlockedViaChat = isQuizUnlockedViaChatbot(exam, meta, preEnteredCode);
                 if (!unlockedViaChat) {
@@ -3807,16 +4036,25 @@
 
             setLoadingOverlayState(true, "Loading section roster...");
             try {
-                const isScopedToTeacherSection = officer.role === 'teacher' && officer.section_code && officer.section_code !== 'ALL';
-                const scope = isUserAdmin
-                    ? 'ALL'
-                    : (isScopedToTeacherSection ? officer.section_code : (officer.role === 'teacher' ? 'ALL' : officer.section_code));
-                if (isScopedToTeacherSection) {
-                    activeSectionWorkspaceFilter = officer.section_code;
+                let scope = isUserAdmin ? 'ALL' : officer.section_code;
+
+                if (!isUserAdmin && officer.role === 'teacher') {
+                    await fetchAllSubmissionsForScoreboard();
+                    const unlockedSections = getTeacherQuizTakenSections(officer);
+                    if (unlockedSections.length === 0) {
+                        alert("Section Roster Locked:\n\nYou can only view a section's roster after at least one student from that section has taken a quiz you created.");
+                        return;
+                    }
+                    scope = 'ALL';
+                    if (!unlockedSections.includes(activeSectionWorkspaceFilter)) {
+                        activeSectionWorkspaceFilter = unlockedSections[0];
+                    }
                 }
+
                 await fetchSectionsList();
                 await fetchStudentsForScope(scope);
                 await refreshDeviceBindingsFromCloud(scope);
+                await fetchDailyAttendanceForScope(scope, getLocalDateKey());
                 activeCategory = 'ROSTER';
                 renderFeed();
             } finally {
@@ -3828,6 +4066,7 @@
             setLoadingOverlayState(true, "Loading scoreboard records...");
             try {
                 await fetchAllSubmissionsForScoreboard();
+                await fetchDailyAttendanceForScope('ALL');
             } finally {
                 setLoadingOverlayState(false);
             }
@@ -4841,24 +5080,59 @@
                 return;
             }
 
-            const canSeeAllSections = isUserAdmin || currentOfficerSession.role === 'teacher';
+            const isTeacherOfficer = !isUserAdmin && currentOfficerSession && currentOfficerSession.role === 'teacher';
+            let teacherAllowedSections = [];
+
+            if (isTeacherOfficer) {
+                if (cachedAllSubmissions.length === 0) {
+                    await fetchAllSubmissionsForScoreboard();
+                }
+                teacherAllowedSections = getTeacherQuizTakenSections(currentOfficerSession);
+                if (teacherAllowedSections.length === 0) {
+                    feed.innerHTML = `
+                        <div style="margin-bottom:10px;">
+                            <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
+                        </div>
+                        <div class="announcement-item" style="max-width:100%; background:#2c1b1b; color:#fff; border:1px solid #9b2226;">
+                            <h4 style="margin-top:0; color:#ff6b6b;">Section Roster Restricted</h4>
+                            <p style="font-size:13px; margin-bottom:0;">You can only access a section's roster once at least one student from that section takes a quiz created by you.</p>
+                        </div>
+                    `;
+                    return;
+                }
+            }
+
+            const canSeeAllSections = isUserAdmin || isTeacherOfficer;
             const targetSection = canSeeAllSections ? 'ALL' : currentOfficerSession.section_code;
+            const todayKey = getLocalDateKey();
+
             if (cachedSectionStudents.length === 0) {
                 await fetchStudentsForScope(targetSection);
             }
             if (!isUserAdmin) {
                 await refreshDeviceBindingsFromCloud(targetSection);
             }
+            await fetchDailyAttendanceForScope(targetSection, todayKey);
 
-            const sectionCodeSet = new Set(cachedSections.map(s => s.section_code).filter(Boolean));
-            cachedSectionStudents.forEach(s => {
-                if (s.section_code && s.section_code !== 'ALL') sectionCodeSet.add(s.section_code);
-            });
-            const allSectionCodes = Array.from(sectionCodeSet).sort();
+            let allSectionCodes = [];
+            if (isTeacherOfficer) {
+                allSectionCodes = [...teacherAllowedSections];
+            } else {
+                const sectionCodeSet = new Set(cachedSections.map(s => s.section_code).filter(Boolean));
+                cachedSectionStudents.forEach(s => {
+                    if (s.section_code && s.section_code !== 'ALL') sectionCodeSet.add(s.section_code);
+                });
+                allSectionCodes = Array.from(sectionCodeSet).sort();
+            }
 
-            const effectiveFilter = canSeeAllSections
+            let effectiveFilter = canSeeAllSections
                 ? activeSectionWorkspaceFilter
                 : currentOfficerSession.section_code;
+
+            if (isTeacherOfficer && (!effectiveFilter || effectiveFilter === 'ALL' || !teacherAllowedSections.includes(effectiveFilter))) {
+                effectiveFilter = teacherAllowedSections[0];
+                activeSectionWorkspaceFilter = effectiveFilter;
+            }
 
             const sectionOptions = allSectionCodes.map(code => {
                 const secObj = cachedSections.find(s => s.section_code === code);
@@ -4925,6 +5199,7 @@
                                 <th style="padding:6px;">ID / Section</th>
                                 <th style="padding:6px;">Full Name & Nickname</th>
                                 <th style="padding:6px;">Role & Group</th>
+                                <th style="padding:6px;">Attendance (${escapeHtml(todayKey)})</th>
                                 <th style="padding:6px;">Device</th>
                                 <th style="padding:6px;">Actions</th>
                             </tr>
@@ -4946,6 +5221,19 @@
                             <span class="role-pill ${roleBadgeClass}">${escapeHtml(st.role)}</span>
                             ${st.group_label ? `<br><span style="color:#aaa; font-size:10px;">${escapeHtml(st.group_label)}</span>` : ''}
                         </td>
+                        <td style="padding:6px;">${(() => {
+                            const attRec = getAttendanceRecordForSectionAndDate(st.section_code, todayKey);
+                            const attParsed = parseAttendancePayload(attRec);
+                            const isAbs = attParsed.absentIds.includes(String(st.student_id));
+                            const canToggleAtt = isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'mayor');
+                            const badge = isAbs
+                                ? `<span style="background:#9b2226; color:#fff; padding:2px 7px; border-radius:8px; font-size:10px; font-weight:bold;">ABSENT TODAY</span>`
+                                : `<span style="background:#1b4332; color:#a3e635; padding:2px 7px; border-radius:8px; font-size:10px; font-weight:bold;">PRESENT</span>`;
+                            const toggleBtn = canToggleAtt
+                                ? `<button data-id="${escapeHtml(st.student_id)}" data-name="${escapeHtml(st.full_name)}" data-sec="${escapeHtml(st.section_code)}" onclick="toggleStudentAbsentToday(this.dataset.id, this.dataset.name, this.dataset.sec)" style="background:${isAbs ? '#2a9d8f' : '#b45309'}; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:10px; font-weight:bold; cursor:pointer; margin-top:3px; display:block;">${isAbs ? 'Mark Present' : 'Mark Absent'}</button>`
+                                : '';
+                            return badge + toggleBtn;
+                        })()}</td>
                         <td style="padding:6px;">${deviceCell}</td>
                         <td style="padding:6px; display:flex; gap:5px; flex-wrap:wrap;">
                             ${isUserAdmin ? `<button data-id="${escapeHtml(st.student_id)}" data-sec="${escapeHtml(st.section_code)}" onclick="enterSectionAsSampleAccount(this.dataset.id, this.dataset.sec)" style="background:#1d4ed8; color:#fff; border:none; padding:4px 7px; border-radius:4px; font-size:11px; cursor:pointer;">Test As</button>` : ''}
@@ -5406,12 +5694,54 @@
                                 });
                                 const secMax = Math.max(...secSubs.map(getNumericCorrect));
 
+                                // Determine the date(s) when this section took the quiz (or fallback to quiz creation date)
+                                const quizDateKeys = Array.from(new Set(
+                                    secSubs.map(s => getLocalDateKey(s.timestamp)).filter(Boolean)
+                                ));
+                                if (quizDateKeys.length === 0) {
+                                    const examDate = getLocalDateKey(exam.timestamp);
+                                    if (examDate) quizDateKeys.push(examDate);
+                                }
+
+                                let absentBannerHtml = '';
+                                quizDateKeys.forEach(dKey => {
+                                    const attRec = getAttendanceRecordForSectionAndDate(secKey, dKey);
+                                    if (attRec) {
+                                        const parsedAtt = parseAttendancePayload(attRec);
+                                        const absentLabels = parsedAtt.absentIds.map(id => {
+                                            const nm = parsedAtt.absentNames[id] || id;
+                                            return `${escapeHtml(nm)} (${escapeHtml(id)})`;
+                                        });
+                                        if (absentLabels.length > 0) {
+                                            absentBannerHtml += `
+                                                <div style="background:rgba(155, 34, 38, 0.22); border:1px solid #9b2226; border-radius:6px; padding:7px 10px; margin-bottom:8px; font-size:11.5px; color:#fca5a5;">
+                                                    <strong>🚫 Marked Absent on ${escapeHtml(dKey)} (${absentLabels.length}):</strong> ${absentLabels.join(', ')}
+                                                    ${parsedAtt.markedBy ? `<span style="color:#aaa;"> — Logged by ${escapeHtml(parsedAtt.markedBy)}</span>` : ''}
+                                                </div>
+                                            `;
+                                        } else {
+                                            absentBannerHtml += `
+                                                <div style="background:rgba(27, 67, 50, 0.25); border:1px solid #1b4332; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-size:11px; color:#a3e635;">
+                                                    ✅ No students marked absent on ${escapeHtml(dKey)}.
+                                                </div>
+                                            `;
+                                        }
+                                    } else {
+                                        absentBannerHtml += `
+                                            <div style="background:rgba(255,255,255,0.04); border:1px solid #333; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-size:11px; color:#999;">
+                                                ℹ️ No daily attendance log recorded by the Class Mayor for ${escapeHtml(dKey)}.
+                                            </div>
+                                        `;
+                                    }
+                                });
+
                                 html += `
                                     <div class="section-score-group">
                                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                                             <strong style="color:var(--accent); font-size:13px;">🏫 Section: ${escapeHtml(secKey)} (${secSubs.length} students)</strong>
                                             <button data-sec="${escapeHtml(secKey)}" onclick="downloadQuizPDF(${exam.timestamp}, this.dataset.sec)" style="background:#7A4E2D; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:11px;">Export ${escapeHtml(secKey)} PDF</button>
                                         </div>
+                                        ${absentBannerHtml}
                                         <div style="overflow-x:auto;">
                                             <table style="width:100%; border-collapse:collapse; font-size:13px; color:#fff;">
                                                 <tr style="background:#222; color:var(--accent); text-align:left;">
@@ -5702,6 +6032,18 @@
             };
 
             if (currentExamSession.identifier !== "ADMIN") {
+                const subExamMeta = parseExamMetadata(exam);
+                if (isTeacherGatedQuiz(exam, subExamMeta)) {
+                    const absCheck = await isStudentMarkedAbsentOnDate(currentExamSession.identifier, submissionData.section_code, getLocalDateKey());
+                    if (absCheck.absent) {
+                        alert(`SUBMISSION BLOCKED (${getLocalDateKey()}):\n\nYou were marked ABSENT today by your Class Mayor (${submissionData.section_code}), so your submission for this teacher's quiz cannot be recorded.`);
+                        currentExamSession.selectedQuizTimestamp = null;
+                        activeQuizRuntimeState = null;
+                        renderFeed();
+                        return;
+                    }
+                }
+
                 const { error } = await supabaseClient.from('submissions').insert([submissionData]);
                 if (error) {
                     alert("Failed to submit exam score to server: " + error.message);
@@ -6610,6 +6952,7 @@
             // 3. Scoreboard spectator code
             if (rawText === SPECTATOR_SECRET_CODE) {
                 await fetchAllSubmissionsForScoreboard();
+                await fetchDailyAttendanceForScope('ALL');
                 const teacherProfile = getActiveTeacherProfile();
                 currentExamSession = { role: 'spectator', officer: teacherProfile || null };
                 switchNavTabToCategory('GC');
