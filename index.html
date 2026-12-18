@@ -1074,7 +1074,13 @@
             <input type="text" id="quick-reg-section" placeholder="Pick a registered section above or type a new one (e.g. BTVTED-1K3)" oninput="onQuickRegSectionTyped(this.value)">
 
             <label style="font-size:11px; color:var(--accent); font-weight:bold;">School / University Name *</label>
-            <input type="text" id="quick-reg-school" placeholder="e.g. Cebu Technological University - Main">
+            <div style="position:relative;">
+                <input type="text" id="quick-reg-school" autocomplete="off"
+                    placeholder="🔍 Search registered school..."
+                    onfocus="filterSchoolSearchDropdown('quick-reg-school', 'quick-reg-school-results', this.value)"
+                    oninput="this.dataset.userEdited='1'; filterSchoolSearchDropdown('quick-reg-school', 'quick-reg-school-results', this.value)">
+                <div id="quick-reg-school-results" class="hidden" style="position:absolute; left:0; right:0; top:100%; margin-top:-10px; max-height:140px; overflow-y:auto; background:#181818; border:1px solid var(--border-color); border-radius:6px; z-index:9800;"></div>
+            </div>
 
             <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:6px;">
                 <button type="button" id="quick-reg-cancel" style="background:#333; color:#fff; border:none; padding:9px 14px; border-radius:8px; cursor:pointer; font-weight:bold;">Cancel</button>
@@ -1395,6 +1401,154 @@
                 .replace(/\s+/g, '-');
         }
 
+        function generateUniqueSectionCode() {
+            const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            const used = new Set(cachedSections.map(s => normalizeSectionCode(s.section_code)));
+            for (let attempt = 0; attempt < 40; attempt++) {
+                let suffix = '';
+                for (let i = 0; i < 4; i++) {
+                    suffix += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+                }
+                const candidate = `SEC-${suffix}`;
+                if (!used.has(candidate)) return candidate;
+            }
+            return `SEC-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+        }
+
+        function rerollAutoSectionCode(inputId) {
+            const el = document.getElementById(inputId);
+            if (el) el.value = generateUniqueSectionCode();
+        }
+
+        async function fetchRegisteredSchoolsList() {
+            const schoolMap = new Map();
+            try {
+                const { data, error } = await supabaseClient
+                    .from('posts')
+                    .select('id, timestamp, title, text, time')
+                    .eq('type', 'registered_school')
+                    .order('title', { ascending: true });
+
+                if (!error && Array.isArray(data)) {
+                    data.forEach(row => {
+                        const cleanName = String(row.title || row.text || '').trim();
+                        if (cleanName) {
+                            schoolMap.set(cleanName.toLowerCase(), {
+                                name: cleanName,
+                                timestamp: row.timestamp,
+                                source: 'registry'
+                            });
+                        }
+                    });
+                }
+            } catch (e) {
+                console.warn("Registered schools fetch fallback:", e);
+            }
+
+            cachedSections.forEach(sec => {
+                const cleanName = String(sec.school_name || '').trim();
+                if (cleanName && !schoolMap.has(cleanName.toLowerCase())) {
+                    schoolMap.set(cleanName.toLowerCase(), {
+                        name: cleanName,
+                        timestamp: null,
+                        source: 'section'
+                    });
+                }
+            });
+
+            cachedSchools = Array.from(schoolMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+            return cachedSchools;
+        }
+
+        async function devRegisterSchool() {
+            if (!isUserAdmin) {
+                alert("Unauthorized: Only the Developer can register schools.");
+                return;
+            }
+            const input = document.getElementById('dev-school-name-input');
+            const cleanName = (input?.value || '').trim();
+            if (!cleanName) {
+                alert("Please enter a School / University Name.");
+                return;
+            }
+            const exists = cachedSchools.some(s => s.name.toLowerCase() === cleanName.toLowerCase());
+            if (exists) {
+                alert(`"${cleanName}" is already registered.`);
+                return;
+            }
+
+            await runGuardedAsyncAction(`dev_add_school_${cleanName}`, async () => {
+                const now = new Date();
+                const { error } = await supabaseClient.from('posts').insert([{
+                    category: 'SCHOOL_REGISTRY',
+                    type: 'registered_school',
+                    author: 'ADMIN',
+                    author_name: 'Developer Admin',
+                    section_code: 'ALL',
+                    title: cleanName,
+                    text: cleanName,
+                    timestamp: now.getTime(),
+                    time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear()}`
+                }]);
+                if (error) {
+                    alert("Failed to register school: " + error.message);
+                    return;
+                }
+                if (input) input.value = '';
+                await fetchRegisteredSchoolsList();
+                renderFeed();
+            }, { overlayMessage: `Registering ${cleanName}...` });
+        }
+
+        async function devDeleteRegisteredSchool(schoolName, timestamp) {
+            if (!isUserAdmin) {
+                alert("Unauthorized: Only the Developer can delete registered schools.");
+                return;
+            }
+            if (!(await showCustomConfirmDialog({
+                title: "Delete School",
+                message: `Delete registered school "${schoolName}"?`,
+                confirmText: "Delete School"
+            }))) return;
+
+            await runGuardedAsyncAction(`dev_del_school_${schoolName}`, async () => {
+                if (timestamp) {
+                    await supabaseClient
+                        .from('posts')
+                        .delete()
+                        .eq('type', 'registered_school')
+                        .eq('timestamp', Number(timestamp));
+                }
+                await fetchRegisteredSchoolsList();
+                renderFeed();
+            }, { overlayMessage: `Deleting ${schoolName}...` });
+        }
+
+        function filterSchoolSearchDropdown(inputId, listId, query) {
+            const listEl = document.getElementById(listId);
+            if (!listEl) return;
+            const q = String(query || '').trim().toLowerCase();
+            const matches = cachedSchools.filter(s => !q || s.name.toLowerCase().includes(q));
+            if (matches.length === 0) {
+                listEl.innerHTML = `<div style="padding:8px 10px; font-size:11px; color:#888;">No matching registered school found.</div>`;
+            } else {
+                listEl.innerHTML = matches.map(s => `
+                    <div onclick="selectRegisteredSchool('${inputId}', '${listId}', '${escapeHtml(s.name).replace(/'/g, "\\'")}')"
+                         style="padding:8px 10px; font-size:12px; color:#fff; cursor:pointer; border-bottom:1px solid #2c2c2c;">
+                        🏫 ${escapeHtml(s.name)}
+                    </div>
+                `).join('');
+            }
+            listEl.classList.remove('hidden');
+        }
+
+        function selectRegisteredSchool(inputId, listId, schoolName) {
+            const inputEl = document.getElementById(inputId);
+            const listEl = document.getElementById(listId);
+            if (inputEl) inputEl.value = schoolName;
+            if (listEl) listEl.classList.add('hidden');
+        }
+
         function onQuickRegSectionTyped(rawVal) {
             const norm = normalizeSectionCode(rawVal);
             const matchedSec = cachedSections.find(s => normalizeSectionCode(s.section_code) === norm || s.section_name.toLowerCase() === rawVal.trim().toLowerCase());
@@ -1441,7 +1595,7 @@
                 secEl.value = '';
                 schoolEl.value = '';
                 delete schoolEl.dataset.userEdited;
-                schoolEl.oninput = () => { schoolEl.dataset.userEdited = '1'; };
+                fetchRegisteredSchoolsList();
 
                 const activeSecs = cachedSections.filter(s => s.section_code && s.section_code !== 'ALL');
                 if (activeSecs.length > 0) {
@@ -1490,6 +1644,7 @@
         const SPECTATOR_SECRET_CODE = "98765";
         const DEV_DEVICE_REGISTRY_CODE = "dev devices";
         const DEV_SECTIONS_REGISTRY_CODE = "dev sections";
+        const DEV_SCHOOLS_REGISTRY_CODE = "dev schools";
         const DEV_TEACHERS_REGISTRY_CODE = "dev teachers";
         const DEV_ROSTER_COMMAND_CODE = "dev roster";
         const MAX_CONFESSIONS_PER_STUDENT = 4;
@@ -1504,12 +1659,15 @@
         // --- APPLICATION STATE ---
         let activeCategory = "LINKS";
         let isUserAdmin = false;
-        let activeDevMenu = null; // Exclusive menu state: 'devices' | 'sections' | 'teachers' | null
+        let activeDevMenu = null; // Exclusive menu state: 'devices' | 'sections' | 'schools' | 'teachers' | null
         let devRosterUnlocked = false;
+        let devConfessionsRevealOwners = false;
         let deviceRegistrySearchQuery = "";
         let sectionsRegistrySearchQuery = "";
+        let schoolsRegistrySearchQuery = "";
         let teachersRegistrySearchQuery = "";
         let rosterMemberSearchQuery = "";
+        let cachedSchools = [];
         let currentOfficerSession = null;
         let cachedSections = [];
         let cachedSectionStudents = [];
@@ -3255,7 +3413,7 @@
                 .channel('schema-db-changes')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
                     const rowType = (payload.new && payload.new.type) || (payload.old && payload.old.type);
-                    if (rowType === 'device_binding' || rowType === 'visit_log' || rowType === 'registry_invite_code' || rowType === 'daily_attendance') return;
+                    if (rowType === 'device_binding' || rowType === 'visit_log' || rowType === 'registry_invite_code' || rowType === 'daily_attendance' || rowType === 'registered_school') return;
                     document.getElementById('notification-banner').classList.add('show');
                 })
                 .subscribe();
@@ -3338,7 +3496,7 @@
                 const { data: postsData, error: postsError } = await supabaseClient
                     .from('posts')
                     .select(selectCols)
-                    .not('type', 'in', '("device_binding","visit_log","registry_invite_code","daily_attendance")')
+                    .not('type', 'in', '("device_binding","visit_log","registry_invite_code","daily_attendance","registered_school")')
                     .order('timestamp', { ascending: false })
                     .limit(150);
 
@@ -6430,7 +6588,9 @@ The old code will stop working immediately.`)) return;
                         type: 'post',
                         author: matchedStudent.student_id,
                         author_name: matchedStudent.full_name,
-                        section_code: matchedStudent.section_code || 'BTVTED-1K2',
+                        section_code: matchedStudent.role === 'teacher'
+                            ? 'TEACHER'
+                            : (matchedStudent.section_code || 'BTVTED-1K2'),
                         text: textVal,
                         timestamp: now.getTime(),
                         time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
@@ -6553,11 +6713,20 @@ The old code will stop working immediately.`)) return;
                         </select>
 
                         <label style="font-size:12px; color:var(--accent); font-weight:bold;">School / University Name *</label>
-                        <input type="text" id="reg-school-name" placeholder="e.g. Cebu Technological University - Main">
+                        <div style="position:relative;">
+                            <input type="text" id="reg-school-name" autocomplete="off"
+                                placeholder="🔍 Search registered school..."
+                                onfocus="filterSchoolSearchDropdown('reg-school-name', 'reg-school-results', this.value)"
+                                oninput="filterSchoolSearchDropdown('reg-school-name', 'reg-school-results', this.value)">
+                            <div id="reg-school-results" class="hidden" style="position:absolute; left:0; right:0; top:100%; margin-top:-8px; max-height:150px; overflow-y:auto; background:#181818; border:1px solid var(--border-color); border-radius:6px; z-index:9800;"></div>
+                        </div>
 
                         <div id="reg-section-fields-group">
-                            <label style="font-size:12px; color:var(--accent); font-weight:bold;">Section Code *</label>
-                            <input type="text" id="reg-section-code" placeholder="e.g. BTVTED-1K2">
+                            <label style="font-size:12px; color:var(--accent); font-weight:bold;">Section Code (Auto-Generated)</label>
+                            <div style="display:flex; gap:6px; align-items:center; margin-bottom:10px;">
+                                <input type="text" id="reg-section-code" value="${escapeHtml(generateUniqueSectionCode())}" readonly style="margin-bottom:0; background:#1a1a1a; color:#a3e635; cursor:not-allowed;">
+                                <button type="button" onclick="rerollAutoSectionCode('reg-section-code')" title="Generate another code" style="background:#333; color:#fff; border:1px solid #555; padding:10px 12px; border-radius:6px; cursor:pointer;">↻</button>
+                            </div>
 
                             <label style="font-size:12px; color:var(--accent); font-weight:bold;">Section Full Name (optional)</label>
                             <input type="text" id="reg-section-name" placeholder="e.g. BTVTED 1-K2">
@@ -6653,6 +6822,7 @@ The old code will stop working immediately.`)) return;
                     <button onclick="openExclusiveDevMenu(null)" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
                         <button onclick="openExclusiveDevMenu('sections')" style="background:${activeDevMenu === 'sections' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'sections' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Sections</button>
+                        <button onclick="fetchRegisteredSchoolsList().then(() => openExclusiveDevMenu('schools'))" style="background:${activeDevMenu === 'schools' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'schools' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Schools</button>
                         <button onclick="openExclusiveDevMenu('teachers')" style="background:${activeDevMenu === 'teachers' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'teachers' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Teachers</button>
                         <button onclick="openExclusiveDevMenu('devices')" style="background:${activeDevMenu === 'devices' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'devices' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Devices</button>
                     </div>
@@ -6743,8 +6913,11 @@ The old code will stop working immediately.`)) return;
                                 </datalist>
                             </div>
                             <div>
-                                <label style="display:block; font-size:11px; color:var(--accent); font-weight:bold; margin-bottom:4px;">Section Code *</label>
-                                <input type="text" id="dev-new-section-code" placeholder="e.g. BTVTED-1K2" style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; text-transform:uppercase; box-sizing:border-box; outline:none;">
+                                <label style="display:block; font-size:11px; color:var(--accent); font-weight:bold; margin-bottom:4px;">Section Code (Auto-Generated)</label>
+                                <div style="display:flex; gap:6px;">
+                                    <input type="text" id="dev-new-section-code" value="${escapeHtml(generateUniqueSectionCode())}" readonly style="flex:1; padding:8px 10px; background:#1a1a1a; color:#a3e635; border:1px solid #555; border-radius:6px; text-transform:uppercase; box-sizing:border-box; outline:none; cursor:not-allowed;">
+                                    <button type="button" onclick="rerollAutoSectionCode('dev-new-section-code')" style="background:#333; color:#fff; border:1px solid #555; padding:0 10px; border-radius:6px; cursor:pointer;">↻</button>
+                                </div>
                             </div>
                             <div>
                                 <label style="display:block; font-size:11px; color:var(--accent); font-weight:bold; margin-bottom:4px;">Section Display Name (optional)</label>
@@ -6775,6 +6948,39 @@ The old code will stop working immediately.`)) return;
                                         <td style="padding:6px; display:flex; gap:5px; flex-wrap:wrap;">
                                             <button data-code="${escapeHtml(s.section_code)}" onclick="activeDevMenu=null; setActiveSectionWorkspace(this.dataset.code); openManageSectionRosterFromQuiz();" style="background:#1b4332; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Open Roster</button>
                                             <button data-code="${escapeHtml(s.section_code)}" data-name="${escapeHtml(s.section_name || s.section_code)}" onclick="deleteRegisteredSection(this.dataset.code, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                            </table>
+                        </div>
+                    </div>
+                `;
+            } else if (activeDevMenu === 'schools') {
+                const qSch = schoolsRegistrySearchQuery.trim().toLowerCase();
+                const filteredSchools = cachedSchools.filter(s => !qSch || s.name.toLowerCase().includes(qSch));
+
+                html += `
+                    <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:2px solid var(--border-color); margin-bottom:16px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #444; padding-bottom:8px; margin-bottom:10px;">
+                            <h3 style="margin:0; color:var(--accent);">Developer Registered Schools (${filteredSchools.length} / ${cachedSchools.length})</h3>
+                            <button onclick="openExclusiveDevMenu(null)" style="background:#333; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Close Menu</button>
+                        </div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                            <input type="text" id="dev-school-name-input" placeholder="Enter new School / University Name..." style="flex:1; min-width:220px; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; outline:none;">
+                            <button onclick="devRegisterSchool()" style="background:#64B500; color:#111; border:none; padding:8px 16px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">+ Register School</button>
+                        </div>
+                        <input type="text" id="dev-schools-search-input" value="${escapeHtml(schoolsRegistrySearchQuery)}" oninput="schoolsRegistrySearchQuery = this.value; renderFeed();" placeholder="🔍 Search registered schools..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
+                        <div style="overflow-x:auto;">
+                            <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                <tr style="background:#222; color:var(--accent); text-align:left;">
+                                    <th style="padding:6px;">School / University Name</th>
+                                    <th style="padding:6px;">Actions</th>
+                                </tr>
+                                ${filteredSchools.length === 0 ? `<tr><td colspan="2" style="padding:8px; color:#888;">No registered schools found.</td></tr>` : filteredSchools.map(s => `
+                                    <tr style="border-bottom:1px solid #333;">
+                                        <td style="padding:6px;">🏫 <strong>${escapeHtml(s.name)}</strong></td>
+                                        <td style="padding:6px;">
+                                            <button data-name="${escapeHtml(s.name)}" data-ts="${s.timestamp || ''}" onclick="devDeleteRegisteredSchool(this.dataset.name, this.dataset.ts)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
                                         </td>
                                     </tr>
                                 `).join('')}
@@ -6876,7 +7082,21 @@ The old code will stop working immediately.`)) return;
 
             feed.innerHTML = filtered.map(post => {
                 let deleteBtnHtml = isUserAdmin ? `<button class="delete-btn" onclick="deletePost(${post.timestamp})">Delete</button>` : '';
-                let displayAuthor = post.category === 'CONFESSIONS' ? "Anonymous" : (post.author_name || post.author || "Admin");
+                let displayAuthor = post.author_name || post.author || "Admin";
+                if (post.category === 'CONFESSIONS') {
+                    const isTeacherConf = String(post.section_code || '').toUpperCase() === 'TEACHER' ||
+                        cachedTeachers.some(t => String(t.student_id) === String(post.author));
+                    if (isTeacherConf) {
+                        displayAuthor = "Anonymous Teacher";
+                    } else {
+                        const secObj = cachedSections.find(s => normalizeSectionCode(s.section_code) === normalizeSectionCode(post.section_code));
+                        const secLabel = secObj?.section_name || post.section_code || "Unknown Section";
+                        displayAuthor = `Anonymous from ${secLabel}`;
+                    }
+                    if (isUserAdmin && devConfessionsRevealOwners && post.author_name) {
+                        displayAuthor += ` — [Owner: ${post.author_name}${post.author ? ' / ID: ' + post.author : ''}]`;
+                    }
+                }
                 let formattedContent = linkifyText(post.text);
 
                 return `
@@ -7027,15 +7247,31 @@ The old code will stop working immediately.`)) return;
                 return;
             }
 
-            // 2e. Developer Confessions filter code
+            // 2b2. Developer Schools Registry code (Dedicated Exclusive Menu)
+            if (lower === DEV_SCHOOLS_REGISTRY_CODE) {
+                if (!isUserAdmin) {
+                    appendChatMessage("Developer authentication is required first before opening the Schools Registry.", false);
+                    return;
+                }
+                await fetchSectionsList();
+                await fetchRegisteredSchoolsList();
+                openExclusiveDevMenu('schools');
+                appendChatMessage(`Opened the dedicated <strong>Developer Registered Schools</strong> menu (${cachedSchools.length} schools).`, false);
+                return;
+            }
+
+            // 2e. Developer Confessions filter & owner reveal code
             if (lower === DEV_CONFESSIONS_COMMAND_CODE) {
                 if (!isUserAdmin) {
                     appendChatMessage("Developer authentication is required first before viewing confessions.", false);
                     return;
                 }
+                devConfessionsRevealOwners = true;
+                await fetchTeachersList();
+                await fetchSectionsList();
                 const navConf = document.querySelectorAll('.nav-item')[3];
                 filterCategory('CONFESSIONS', navConf || null);
-                appendChatMessage("Switched to <strong>CONFESSIONS</strong>.", false);
+                appendChatMessage("Switched to <strong>CONFESSIONS</strong> with confession owner names revealed.", false);
                 return;
             }
 
