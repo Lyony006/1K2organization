@@ -4140,6 +4140,89 @@
             });
         }
 
+
+        function generateTeacherQuizAccessCode() {
+            const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            let suffix = '';
+            for (let i = 0; i < 4; i++) {
+                suffix += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+            }
+            return `TCH-${suffix}`;
+        }
+
+        async function ensureUniqueTeacherQuizAccessCode(existingExams = null) {
+            let pool = Array.isArray(existingExams) ? existingExams : cachedPosts.filter(p => p.type === 'exam_quiz');
+            try {
+                const { data } = await supabaseClient
+                    .from('posts')
+                    .select('blocked_students')
+                    .eq('type', 'exam_quiz');
+                if (Array.isArray(data)) pool = data;
+            } catch (e) {
+                console.warn("Code collision check fallback to cache:", e);
+            }
+            const usedCodes = new Set();
+            pool.forEach(ex => {
+                const meta = parseExamMetadata(ex);
+                if (meta && meta.pin) usedCodes.add(String(meta.pin).trim().toUpperCase());
+            });
+            for (let attempt = 0; attempt < 25; attempt++) {
+                const candidate = generateTeacherQuizAccessCode();
+                if (!usedCodes.has(candidate)) return candidate;
+            }
+            return `TCH-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+        }
+
+        async function copyQuizAccessCode(code) {
+            if (!code) return;
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(code);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = code;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                }
+                alert(`Copied Quiz Access Code: ${code}`);
+            } catch (e) {
+                alert(`Quiz Access Code: ${code}`);
+            }
+        }
+
+        async function regenerateQuizAccessCode(examTimestamp) {
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!exam) return;
+            if (!isCurrentUserQuizCreator(exam)) {
+                alert("Only the quiz author or Developer can regenerate this quiz's access code.");
+                return;
+            }
+            if (!confirm(`Regenerate a new access code for "${exam.title}"?
+The old code will stop working immediately.`)) return;
+            await runGuardedAsyncAction('regen_quiz_code_' + examTimestamp, async () => {
+                const newCode = await ensureUniqueTeacherQuizAccessCode();
+                const rawBlocked = String(exam.blocked_students || '');
+                const parts = rawBlocked.split('||META:');
+                const blockedPart = parts[0] || '';
+                const meta = parseExamMetadata(exam);
+                meta.pin = newCode;
+                const updatedBlocked = `${blockedPart}||META:${JSON.stringify(meta)}`;
+                const { error } = await supabaseClient
+                    .from('posts')
+                    .update({ blocked_students: updatedBlocked })
+                    .eq('timestamp', exam.timestamp);
+                if (error) {
+                    alert("Failed to regenerate code: " + error.message);
+                    return;
+                }
+                exam.blocked_students = updatedBlocked;
+                alert(`New Quiz Access Code generated: ${newCode}`);
+                renderFeed();
+            }, { overlayMessage: "Regenerating access code..." });
+        }
+
         async function _executePublishExamQuiz() {
             const officer = await verifyOfficerAccessForAction(['mayor', 'teacher', 'group_leader']);
             if (!officer) return;
@@ -4153,7 +4236,7 @@
             const oneQuestionAtATime = document.getElementById('exam-oneway-toggle').checked;
             const durationSec = parseInt(document.getElementById('exam-duration-input').value) || 0;
             const perQuestionSec = parseInt(document.getElementById('exam-per-q-duration-input').value) || 0;
-            const accessPin = document.getElementById('exam-pin-input').value.trim();
+            let accessPin = document.getElementById('exam-pin-input').value.trim().toUpperCase();
             const blockedStudentsInput = document.getElementById('exam-blocked-input').value.trim();
             const qItems = document.querySelectorAll('.question-builder-item');
 
@@ -4163,8 +4246,7 @@
             }
 
             if (officer.role === 'teacher' && !accessPin) {
-                alert("Teachers must set a Quiz Access Code so students can type this code into Vanya Chatbot to enter the quiz.");
-                return;
+                accessPin = await ensureUniqueTeacherQuizAccessCode();
             }
 
             let questions = [];
@@ -4261,10 +4343,7 @@
             if (meta.creatorId && String(meta.creatorId) === String(saved.profile.student_id)) {
                 return true;
             }
-            if (saved.profile.role === 'mayor' && (!exam.section_code || exam.section_code === 'ALL' || exam.section_code === saved.sectionCode)) {
-                return true;
-            }
-            if (exam.creator_name && exam.creator_name.includes(saved.profile.full_name)) {
+            if (exam.creator_name && saved.profile.full_name && exam.creator_name.startsWith(saved.profile.full_name)) {
                 return true;
             }
             return false;
@@ -4436,11 +4515,12 @@
         }
 
         async function toggleAuthorExamPreview(timestamp) {
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(timestamp));
+            if (!exam || !isCurrentUserQuizCreator(exam)) return;
             const previewElem = document.getElementById(`author-preview-${timestamp}`);
             if (!previewElem) return;
             if (previewElem.classList.contains('hidden')) {
-                const exam = cachedPosts.find(p => Number(p.timestamp) === Number(timestamp));
-                if (exam && (!exam.questions || exam.questions.length === 0)) {
+                if (!exam.questions || exam.questions.length === 0) {
                     await fetchQuizQuestionsIfNeeded(exam);
                     renderFeed();
                     const refreshedEl = document.getElementById(`author-preview-${timestamp}`);
@@ -5165,7 +5245,7 @@
                 <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:1px solid var(--border-color);">
                     <h4 style="margin-top:0; color:var(--accent);">Add or Update Classmate</h4>
                     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:8px; margin-bottom:10px;">
-                        ${canSeeAllSections ? `<select id="roster-section-select" style="padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;">${sectionOptions}</select>` : ''}
+                        <select id="roster-section-select" ${!canSeeAllSections ? 'disabled' : ''} style="padding:8px; background:#222; color:${!canSeeAllSections ? '#a3e635' : '#fff'}; border:1px solid #555; border-radius:4px; ${!canSeeAllSections ? 'opacity:0.85; cursor:not-allowed;' : ''}">${canSeeAllSections ? sectionOptions : `<option value="${escapeHtml(currentOfficerSession.section_code || '')}" selected>${escapeHtml(currentOfficerSession.section_code || '')} (Locked)</option>`}</select>
                         <input type="text" id="roster-student-id" placeholder="Student ID Number *" style="padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;">
                         <input type="text" id="roster-last-name" placeholder="Last Name *" style="padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;">
                         <input type="text" id="roster-full-name" placeholder="Full Name (Last, First M.) *" style="padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;">
@@ -5534,7 +5614,7 @@
                         ${sectionDropdownHtml}
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="text" id="exam-pin-input" placeholder="${isTeacher ? 'Quiz Access Code * (Required — students type this in Vanya Chatbot)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:#111; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
+                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
                         <input type="number" id="exam-duration-input" placeholder="Total Exam Timer in Seconds (e.g. 300 for 5 mins, 0 for none)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="number" id="exam-per-q-duration-input" placeholder="Per-Question Timer in Seconds (e.g. 25, or 0 for none)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-blocked-input" placeholder="Blocked Last Names or IDs (comma-separated, e.g. Adolfo, Pairez)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
@@ -5556,7 +5636,7 @@
                     if (isTeacher) {
                         return doesExamBelongToTeacher(ex, officer);
                     }
-                    return !ex.section_code || ex.section_code === 'ALL' || ex.section_code === defaultSec;
+                    return Boolean(ex.section_code && ex.section_code === defaultSec && !isTeacherGatedQuiz(ex));
                 });
 
                 if (visibleExams.length === 0) {
@@ -5576,15 +5656,22 @@
                         html += `
                             <div style="background:#111; border:1px solid #444; padding:12px; border-radius:6px; margin-bottom:12px;">
                                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                                    <div style="flex:1; ${canViewAnswers ? 'cursor:pointer;' : ''}" ${canViewAnswers ? `onclick="toggleAuthorExamPreview(${exam.timestamp})"` : ''}>
-                                        <h4 style="margin:0 0 5px 0;">⚘ ${escapeHtml(exam.title)} ${!canViewAnswers ? ' (Locked ⛒)' : ''}</h4>
+                                    <div style="flex:1; ${canViewAnswers ? 'cursor:pointer;' : 'cursor:default;'}" ${canViewAnswers ? `onclick="toggleAuthorExamPreview(${exam.timestamp})"` : ''}>
+                                        <h4 style="margin:0 0 5px 0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                            <span>⚘ ${escapeHtml(exam.title)}</span>
+                                            ${canViewAnswers
+                                                ? `<span style="font-size:11px; color:#D1A954; background:#1f1a10; border:1px solid #D1A954; padding:2px 6px; border-radius:4px;">▾ Expand</span>`
+                                                : `<span style="font-size:11px; color:#fca5a5; background:#2b1215; border:1px solid #9b2226; padding:2px 6px; border-radius:4px;">🔒 Locked — Author only</span>`}
+                                        </h4>
                                         <span style="font-size:12px; color:#aaa;">
                                             Section: ${escapeHtml(exam.section_code || 'ALL')} | Creator: ${escapeHtml(quizCreator)} | Status: ${isLive ? '🟢 LIVE' : '🔴 UNLIVE'}
                                             ${meta.pin ? ` | Access Code: <strong style="color:#a3e635;">${escapeHtml(meta.pin)}</strong>` : ''}
                                         </span>
                                     </div>
-                                    <div style="display:flex; gap:8px;">
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                        ${meta.pin ? `<button onclick="copyQuizAccessCode('${escapeHtml(meta.pin)}')" style="background:#334155; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">📋 Copy Code</button>` : ''}
                                         ${canModify ? `
+                                            <button onclick="regenerateQuizAccessCode(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">↻ Regenerate Code</button>
                                             <button onclick="toggleQuizLiveStatus(${exam.timestamp})" style="${liveButtonStyle} border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${liveButtonText}</button>
                                             <button onclick="deleteEntireQuiz(${exam.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete</button>
                                         ` : ''}
@@ -5622,9 +5709,12 @@
                 const isTeacherViewer = Boolean(activeTeacherProfile && !isUserAdmin);
                 const canDeleteScores = isUserAdmin || isTeacherViewer || (currentOfficerSession && currentOfficerSession.role === 'mayor');
 
-                const scoreboardExams = isTeacherViewer
-                    ? examPosts.filter(ex => doesExamBelongToTeacher(ex, activeTeacherProfile))
-                    : examPosts;
+                const viewerSectionCode = currentExamSession.officer?.section_code || currentOfficerSession?.section_code || getSavedStudentIdentity()?.sectionCode || '';
+                const scoreboardExams = isUserAdmin
+                    ? examPosts
+                    : (isTeacherViewer
+                        ? examPosts.filter(ex => doesExamBelongToTeacher(ex, activeTeacherProfile))
+                        : examPosts.filter(ex => !isTeacherGatedQuiz(ex) && viewerSectionCode && ex.section_code === viewerSectionCode));
 
                 html += `
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:15px;">
