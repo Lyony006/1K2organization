@@ -1524,22 +1524,54 @@
             }, { overlayMessage: `Deleting ${schoolName}...` });
         }
 
-        function filterSchoolSearchDropdown(inputId, listId, query) {
+        let _isFetchingSchoolsForDropdown = false;
+
+        function renderSchoolDropdownOptions(inputId, listId, query) {
             const listEl = document.getElementById(listId);
             if (!listEl) return;
             const q = String(query || '').trim().toLowerCase();
             const matches = cachedSchools.filter(s => !q || s.name.toLowerCase().includes(q));
+            listEl.innerHTML = '';
+
             if (matches.length === 0) {
-                listEl.innerHTML = `<div style="padding:8px 10px; font-size:11px; color:#888;">No matching registered school found.</div>`;
+                const emptyDiv = document.createElement('div');
+                emptyDiv.style.cssText = 'padding:8px 10px; font-size:11px; color:#888;';
+                emptyDiv.textContent = _isFetchingSchoolsForDropdown
+                    ? 'Loading registered schools...'
+                    : 'No matching registered school found.';
+                listEl.appendChild(emptyDiv);
             } else {
-                listEl.innerHTML = matches.map(s => `
-                    <div onclick="selectRegisteredSchool('${inputId}', '${listId}', '${escapeHtml(s.name).replace(/'/g, "\\'")}')"
-                         style="padding:8px 10px; font-size:12px; color:#fff; cursor:pointer; border-bottom:1px solid #2c2c2c;">
-                        🏫 ${escapeHtml(s.name)}
-                    </div>
-                `).join('');
+                const frag = document.createDocumentFragment();
+                matches.forEach(s => {
+                    const item = document.createElement('div');
+                    item.style.cssText = 'padding:8px 10px; font-size:12px; color:#fff; cursor:pointer; border-bottom:1px solid #2c2c2c;';
+                    item.textContent = '🏫 ' + s.name;
+                    item.dataset.school = s.name;
+                    // Use mousedown + preventDefault so blur never swallows the click
+                    item.addEventListener('mousedown', (e) => {
+                        e.preventDefault();
+                        selectRegisteredSchool(inputId, listId, s.name);
+                    });
+                    frag.appendChild(item);
+                });
+                listEl.appendChild(frag);
             }
             listEl.classList.remove('hidden');
+        }
+
+        function filterSchoolSearchDropdown(inputId, listId, query) {
+            renderSchoolDropdownOptions(inputId, listId, query);
+            if (cachedSchools.length === 0 && !_isFetchingSchoolsForDropdown) {
+                _isFetchingSchoolsForDropdown = true;
+                fetchRegisteredSchoolsList().finally(() => {
+                    _isFetchingSchoolsForDropdown = false;
+                    const inputEl = document.getElementById(inputId);
+                    const listEl = document.getElementById(listId);
+                    if (inputEl && listEl && !listEl.classList.contains('hidden')) {
+                        renderSchoolDropdownOptions(inputId, listId, inputEl.value);
+                    }
+                });
+            }
         }
 
         function selectRegisteredSchool(inputId, listId, schoolName) {
@@ -1548,6 +1580,56 @@
             if (inputEl) inputEl.value = schoolName;
             if (listEl) listEl.classList.add('hidden');
         }
+
+        // In-place filters so typing never triggers full renderFeed() or loses focus
+        function filterRegisteredSchoolsTable(query) {
+            schoolsRegistrySearchQuery = String(query || '');
+            const q = schoolsRegistrySearchQuery.trim().toLowerCase();
+            const rows = document.querySelectorAll('.dev-school-row');
+            let visibleCount = 0;
+            rows.forEach(row => {
+                const hay = (row.dataset.search || '').toLowerCase();
+                const match = !q || hay.includes(q);
+                row.style.display = match ? '' : 'none';
+                if (match) visibleCount++;
+            });
+            const badge = document.getElementById('dev-schools-count-badge');
+            if (badge) badge.textContent = `${visibleCount} / ${cachedSchools.length}`;
+            const emptyRow = document.getElementById('dev-schools-empty-row');
+            if (emptyRow) emptyRow.style.display = visibleCount === 0 ? '' : 'none';
+        }
+
+        function filterRegisteredSectionsTable(query) {
+            sectionsRegistrySearchQuery = String(query || '');
+            const q = sectionsRegistrySearchQuery.trim().toLowerCase();
+            const rows = document.querySelectorAll('.dev-section-row');
+            let visibleCount = 0;
+            rows.forEach(row => {
+                const hay = (row.dataset.search || '').toLowerCase();
+                const match = !q || hay.includes(q);
+                row.style.display = match ? '' : 'none';
+                if (match) visibleCount++;
+            });
+            const badge = document.getElementById('dev-sections-count-badge');
+            if (badge) badge.textContent = `${visibleCount} / ${cachedSections.length}`;
+            const emptyRow = document.getElementById('dev-sections-empty-row');
+            if (emptyRow) emptyRow.style.display = visibleCount === 0 ? '' : 'none';
+        }
+
+        // Close open school search dropdowns when clicking outside
+        document.addEventListener('pointerdown', (e) => {
+            const pairs = [
+                ['quick-reg-school', 'quick-reg-school-results'],
+                ['reg-school-name', 'reg-school-results']
+            ];
+            pairs.forEach(([inputId, listId]) => {
+                const inputEl = document.getElementById(inputId);
+                const listEl = document.getElementById(listId);
+                if (!listEl || listEl.classList.contains('hidden')) return;
+                if (listEl.contains(e.target) || (inputEl && inputEl.contains(e.target))) return;
+                listEl.classList.add('hidden');
+            });
+        });
 
         function onQuickRegSectionTyped(rawVal) {
             const norm = normalizeSectionCode(rawVal);
@@ -6929,9 +7011,9 @@ The old code will stop working immediately.`)) return;
 
                     <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:2px solid var(--border-color);">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #444; padding-bottom:8px;">
-                            <h3 style="margin:0; color:var(--accent);">Developer Registered Sections & Schools (${filteredSecs.length} / ${cachedSections.length})</h3>
+                            <h3 style="margin:0; color:var(--accent);">Developer Registered Sections & Schools (<span id="dev-sections-count-badge">${filteredSecs.length} / ${cachedSections.length}</span>)</h3>
                         </div>
-                        <input type="text" id="dev-sections-search-input" value="${escapeHtml(sectionsRegistrySearchQuery)}" oninput="sectionsRegistrySearchQuery = this.value; renderFeed();" placeholder="🔍 Search by Section Code, Section Name, or School..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin:10px 0; box-sizing:border-box; outline:none;">
+                        <input type="text" id="dev-sections-search-input" value="${escapeHtml(sectionsRegistrySearchQuery)}" oninput="filterRegisteredSectionsTable(this.value)" placeholder="🔍 Search by Section Code, Section Name, or School..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin:10px 0; box-sizing:border-box; outline:none;">
                         <div style="overflow-x:auto;">
                             <table style="width:100%; border-collapse:collapse; font-size:12px;">
                                 <tr style="background:#222; color:var(--accent); text-align:left;">
@@ -6940,8 +7022,13 @@ The old code will stop working immediately.`)) return;
                                     <th style="padding:6px;">School / University</th>
                                     <th style="padding:6px;">Actions</th>
                                 </tr>
-                                ${filteredSecs.length === 0 ? `<tr><td colspan="4" style="padding:8px; color:#888;">No registered sections found.</td></tr>` : filteredSecs.map(s => `
-                                    <tr style="border-bottom:1px solid #333;">
+                                <tr id="dev-sections-empty-row" style="display:${filteredSecs.length === 0 ? '' : 'none'};"><td colspan="4" style="padding:8px; color:#888;">No registered sections found.</td></tr>
+                                ${cachedSections.map(s => {
+                                    const hay = `${s.section_code || ''} ${s.section_name || ''} ${s.school_name || ''}`;
+                                    const qSec = sectionsRegistrySearchQuery.trim().toLowerCase();
+                                    const match = !qSec || hay.toLowerCase().includes(qSec);
+                                    return `
+                                    <tr class="dev-section-row" data-search="${escapeHtml(hay)}" style="border-bottom:1px solid #333; display:${match ? '' : 'none'};">
                                         <td style="padding:6px;"><strong style="color:#a3e635;">${escapeHtml(s.section_code)}</strong></td>
                                         <td style="padding:6px;">${escapeHtml(s.section_name || '')}</td>
                                         <td style="padding:6px;">${escapeHtml(s.school_name || '')}</td>
@@ -6950,7 +7037,8 @@ The old code will stop working immediately.`)) return;
                                             <button data-code="${escapeHtml(s.section_code)}" data-name="${escapeHtml(s.section_name || s.section_code)}" onclick="deleteRegisteredSection(this.dataset.code, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
                                         </td>
                                     </tr>
-                                `).join('')}
+                                    `;
+                                }).join('')}
                             </table>
                         </div>
                     </div>
@@ -6962,28 +7050,32 @@ The old code will stop working immediately.`)) return;
                 html += `
                     <div class="announcement-item" style="max-width:100%; background:#141414; color:#fff; border:2px solid var(--border-color); margin-bottom:16px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid #444; padding-bottom:8px; margin-bottom:10px;">
-                            <h3 style="margin:0; color:var(--accent);">Developer Registered Schools (${filteredSchools.length} / ${cachedSchools.length})</h3>
+                            <h3 style="margin:0; color:var(--accent);">Developer Registered Schools (<span id="dev-schools-count-badge">${filteredSchools.length} / ${cachedSchools.length}</span>)</h3>
                             <button onclick="openExclusiveDevMenu(null)" style="background:#333; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Close Menu</button>
                         </div>
                         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
                             <input type="text" id="dev-school-name-input" placeholder="Enter new School / University Name..." style="flex:1; min-width:220px; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; outline:none;">
                             <button onclick="devRegisterSchool()" style="background:#64B500; color:#111; border:none; padding:8px 16px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">+ Register School</button>
                         </div>
-                        <input type="text" id="dev-schools-search-input" value="${escapeHtml(schoolsRegistrySearchQuery)}" oninput="schoolsRegistrySearchQuery = this.value; renderFeed();" placeholder="🔍 Search registered schools..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
+                        <input type="text" id="dev-schools-search-input" value="${escapeHtml(schoolsRegistrySearchQuery)}" oninput="filterRegisteredSchoolsTable(this.value)" placeholder="🔍 Search registered schools..." style="width:100%; padding:8px 10px; background:#222; color:#fff; border:1px solid #555; border-radius:6px; margin-bottom:10px; box-sizing:border-box; outline:none;">
                         <div style="overflow-x:auto;">
                             <table style="width:100%; border-collapse:collapse; font-size:12px;">
                                 <tr style="background:#222; color:var(--accent); text-align:left;">
                                     <th style="padding:6px;">School / University Name</th>
                                     <th style="padding:6px;">Actions</th>
                                 </tr>
-                                ${filteredSchools.length === 0 ? `<tr><td colspan="2" style="padding:8px; color:#888;">No registered schools found.</td></tr>` : filteredSchools.map(s => `
-                                    <tr style="border-bottom:1px solid #333;">
+                                <tr id="dev-schools-empty-row" style="display:${filteredSchools.length === 0 ? '' : 'none'};"><td colspan="2" style="padding:8px; color:#888;">No registered schools found.</td></tr>
+                                ${cachedSchools.map(s => {
+                                    const match = !qSch || s.name.toLowerCase().includes(qSch);
+                                    return `
+                                    <tr class="dev-school-row" data-search="${escapeHtml(s.name)}" style="border-bottom:1px solid #333; display:${match ? '' : 'none'};">
                                         <td style="padding:6px;">🏫 <strong>${escapeHtml(s.name)}</strong></td>
                                         <td style="padding:6px;">
                                             <button data-name="${escapeHtml(s.name)}" data-ts="${s.timestamp || ''}" onclick="devDeleteRegisteredSchool(this.dataset.name, this.dataset.ts)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
                                         </td>
                                     </tr>
-                                `).join('')}
+                                    `;
+                                }).join('')}
                             </table>
                         </div>
                     </div>
