@@ -1401,6 +1401,14 @@
                 .replace(/\s+/g, '-');
         }
 
+        function getSectionDisplayName(secCode) {
+            if (!secCode) return 'UNASSIGNED';
+            if (String(secCode).toUpperCase() === 'ALL') return 'All Sections';
+            const norm = normalizeSectionCode(secCode);
+            const match = cachedSections.find(s => normalizeSectionCode(s.section_code) === norm);
+            return (match && match.section_name) ? match.section_name : secCode;
+        }
+
         function generateUniqueSectionCode() {
             const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
             const used = new Set(cachedSections.map(s => normalizeSectionCode(s.section_code)));
@@ -4331,6 +4339,136 @@
             container.appendChild(qDiv);
         }
 
+        function splitInlineOptions(line) {
+            const markerPattern = /(?:^|\s)([A-Da-d][\.\)])\s+/g;
+            const matches = [...line.matchAll(markerPattern)];
+            if (matches.length <= 1) return [line];
+
+            const segments = [];
+            for (let i = 0; i < matches.length; i++) {
+                const start = matches[i].index;
+                const end = i + 1 < matches.length ? matches[i + 1].index : line.length;
+                const chunk = line.slice(start, end).trim();
+                if (chunk) segments.push(chunk);
+            }
+            return segments;
+        }
+
+        function parseBulkQuizToContainers() {
+            const textarea = document.getElementById('bulk-quiz-paste-input');
+            const raw = (textarea?.value || '').replace(/[\u200E\u200F\uFEFF]/g, '').trim();
+            if (!raw) {
+                alert("Please paste your ready quiz first.");
+                return;
+            }
+
+            const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+            const parsedQuestions = [];
+            const warnings = [];
+            let current = null;
+
+            const questionHeaderRegex = /^\d+[\.\)]\s+/;
+            const optionRegex = /^([A-Da-d])[\.\)]\s+(.+)$/;
+            const answerRegex = /^(?:answer|ans|correct)\s*[:\-]\s*([A-D])/i;
+
+            const flushCurrent = () => {
+                if (current && current.prompt) {
+                    parsedQuestions.push(current);
+                }
+                current = null;
+            };
+
+            lines.forEach((line, idx) => {
+                const lineNum = idx + 1;
+
+                // 1. Question header starts a new buffered question object
+                if (questionHeaderRegex.test(line)) {
+                    flushCurrent();
+                    current = {
+                        prompt: line.replace(questionHeaderRegex, '').trim(),
+                        options: ['', '', '', ''],
+                        answer: null,
+                        type: 'mcq'
+                    };
+                    return;
+                }
+
+                // Split inline options like "A. Ottawa B. Georgina C. Kontant D. Paris"
+                const chunks = splitInlineOptions(line);
+                chunks.forEach(chunk => {
+                    // 2. Option chunk (A. / B) / etc.)
+                    const optMatch = chunk.match(optionRegex);
+                    if (optMatch) {
+                        if (!current) {
+                            warnings.push(`Line ${lineNum}: Orphan option ignored ("${chunk}") — no active question header.`);
+                            return;
+                        }
+                        const slotIdx = optMatch[1].toUpperCase().charCodeAt(0) - 65; // A=0, B=1, C=2, D=3
+                        if (slotIdx >= 0 && slotIdx < 4) {
+                            current.options[slotIdx] = optMatch[2].trim();
+                        }
+                        return;
+                    }
+
+                    // 3. Optional answer line (Answer: B, Ans: A, Correct - C)
+                    const ansMatch = chunk.match(answerRegex);
+                    if (ansMatch) {
+                        if (!current) {
+                            warnings.push(`Line ${lineNum}: Orphan answer line ignored ("${chunk}") — no active question header.`);
+                            return;
+                        }
+                        current.answer = ansMatch[1].toUpperCase();
+                        return;
+                    }
+
+                    // Non-matching chunk: append to current prompt if active, otherwise warn
+                    if (current) {
+                        current.prompt += (current.prompt ? ' ' : '') + chunk;
+                    } else {
+                        warnings.push(`Line ${lineNum}: Unrecognized line outside a numbered question ("${chunk}").`);
+                    }
+                });
+            });
+
+            // 4. Flush final buffered question at EOF
+            flushCurrent();
+
+            if (parsedQuestions.length === 0) {
+                const warnMsg = warnings.length ? `\n\nWarnings:\n- ${warnings.join('\n- ')}` : '';
+                alert("Could not detect any numbered questions. Start each question with a number like '1. ' followed by A., B., C., D. lines." + warnMsg);
+                return;
+            }
+
+            const container = document.getElementById('exam-questions-builder');
+            let missingAnswers = 0;
+
+            parsedQuestions.forEach(pq => {
+                addQuestionFieldToCreator();
+                const items = container.querySelectorAll('.question-builder-item');
+                const lastItem = items[items.length - 1];
+                if (!lastItem) return;
+
+                lastItem.querySelector('.q-text').value = pq.prompt;
+                lastItem.querySelector('.opt-a').value = pq.options[0] || '';
+                lastItem.querySelector('.opt-b').value = pq.options[1] || '';
+                lastItem.querySelector('.opt-c').value = pq.options[2] || '';
+                lastItem.querySelector('.opt-d').value = pq.options[3] || '';
+                lastItem.querySelector('.q-ans-mc').value = pq.answer || '';
+                if (!pq.answer) missingAnswers++;
+            });
+
+            textarea.value = '';
+
+            let summary = `Converted ${parsedQuestions.length} question(s)!`;
+            if (missingAnswers > 0) {
+                summary += ` Please fill in the Correct Answer (A, B, C, or D) for ${missingAnswers} question(s) without an Answer line.`;
+            }
+            if (warnings.length > 0) {
+                summary += `\n\nValidation Warnings (${warnings.length}):\n- ${warnings.join('\n- ')}`;
+            }
+            alert(summary);
+        }
+
         function onExamTypeChange(selectElem) {
             const parent = selectElem.parentElement;
             const optContainer = parent.querySelector('.q-options-container');
@@ -4480,7 +4618,7 @@ The old code will stop working immediately.`)) return;
             let questions = [];
             let validationError = null;
             qItems.forEach((item, idx) => {
-                const text = item.querySelector('.q-text').value.trim();
+                const text = item.querySelector('.q-text').value.trim().replace(/^(?:Q?\d+[\.\)\:\-]\s*)/i, '');
                 const type = item.querySelector('.q-type').value;
                 if (!text) {
                     validationError = `Question #${idx + 1} is missing its question text.`;
@@ -4489,10 +4627,10 @@ The old code will stop working immediately.`)) return;
                 let ans = "", options = [];
                 if (type === 'mc') {
                     options = [
-                        item.querySelector('.opt-a').value.trim(),
-                        item.querySelector('.opt-b').value.trim(),
-                        item.querySelector('.opt-c').value.trim(),
-                        item.querySelector('.opt-d').value.trim()
+                        item.querySelector('.opt-a').value.trim().replace(/^[A-Da-d][\.\)\:\-]\s*/, ''),
+                        item.querySelector('.opt-b').value.trim().replace(/^[A-Da-d][\.\)\:\-]\s*/, ''),
+                        item.querySelector('.opt-c').value.trim().replace(/^[A-Da-d][\.\)\:\-]\s*/, ''),
+                        item.querySelector('.opt-d').value.trim().replace(/^[A-Da-d][\.\)\:\-]\s*/, '')
                     ];
                     ans = item.querySelector('.q-ans-mc').value.trim().toUpperCase();
                     if (!['A', 'B', 'C', 'D'].includes(ans)) {
@@ -5599,8 +5737,8 @@ The old code will stop working immediately.`)) return;
                         <div class="exam-gate-container-s">
                             <h3>♘ Welcome Back, ${escapeHtml(recognizedProfile.nickname || recognizedProfile.last_name)}</h3>
                             <p style="font-size:12px; color:#ddd; margin-bottom:12px;">
-                                ${recognizedProfile.school_name ? `🏫 ${escapeHtml(recognizedProfile.school_name)}<br>` : ''}
-                                ${!isTeacherProfile ? `Section: <strong>${escapeHtml(saved.sectionCode)}</strong> ` : ''}${roleBadge}
+                                ${recognizedProfile.school_name ? ` ${escapeHtml(recognizedProfile.school_name)}<br>` : ''}
+                                ${!isTeacherProfile ? `Section: <strong>${escapeHtml(getSectionDisplayName(saved.sectionCode))}</strong> ` : ''}${roleBadge}
                             </p>
                             <button onclick="loginExamStudent()">${isTeacherProfile ? 'Open My Teacher Quiz & Score Portal' : 'Proceed to Quizzes'}</button>
                             ${!isTeacherProfile ? `<p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Have a Teacher's Quiz Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>` : ''}
@@ -5838,8 +5976,7 @@ The old code will stop working immediately.`)) return;
                         <button onclick="openSpectatorScoreboard()" style="background:#1d4ed8; color:#fff; border:none; padding:6px 14px; border-radius:4px; font-weight:bold; cursor:pointer;">♖ ${isTeacher ? 'View My Quiz Scores' : 'View Section-Separated Scores'}</button>
                     </div>
                     <div class="author-quescreator" style="max-width:100%; margin-bottom: 25px;">
-                        <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>
-                        ${sectionDropdownHtml}
+                        <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>sch
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
@@ -5849,6 +5986,14 @@ The old code will stop working immediately.`)) return;
                         <label style="display:block; margin-bottom:8px; color:#111; font-weight:bold;"><input type="checkbox" id="exam-randomize-toggle" checked> Shuffle question order AND A–D multiple-choice options</label>
                         <label style="display:block; margin-bottom:15px; color:#111; font-weight:bold;"><input type="checkbox" id="exam-oneway-toggle" checked> One-way flow (1 question at a time, lock previous answers)</label>
                         
+                        <details style="background:#1a1a1a; border:1px dashed var(--border-color); border-radius:8px; padding:10px; margin-bottom:12px;">
+                            <summary style="cursor:pointer; color:#a3e635; font-weight:bold; font-size:13px;">Bulk Paste Ready Quiz (Auto-Convert to Questions)</summary>
+                            <p style="font-size:11px; color:#ccc; margin:8px 0;">
+                                Paste numbered multiple-choice questions with A–D options. Numbers and letters will be automatically stripped for randomization. Type each answer key manually after converting.
+                            </p>
+                            <textarea id="bulk-quiz-paste-input" rows="7" placeholder="1. What is the smallest country in the world?&#10;A. Earth&#10;B. Vatican&#10;C. Hungary&#10;D. Madagascar" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box; margin-bottom:8px; font-size:12px;"></textarea>
+                            <button type="button" onclick="parseBulkQuizToContainers()" style="background:#1d4ed8; color:#fff; border:none; padding:8px 14px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Convert to Question Containers</button>
+                        </details>
                         <div id="exam-questions-builder"></div>
                         <button onclick="addQuestionFieldToCreator()" style="background:#333; color:#fff; border:none; padding:8px 14px; border-radius:4px; margin-bottom:15px; cursor:pointer;">+ Add Question</button>
                         <br>
@@ -5897,7 +6042,7 @@ The old code will stop working immediately.`)) return;
                                         </span>
                                     </div>
                                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                        ${meta.pin ? `<button onclick="copyQuizAccessCode('${escapeHtml(meta.pin)}')" style="background:#334155; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">📋 Copy Code</button>` : ''}
+                                        ${meta.pin ? `<button onclick="copyQuizAccessCode('${escapeHtml(meta.pin)}')" style="background:#334155; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;"> Copy Code</button>` : ''}
                                         ${canModify ? `
                                             <button onclick="regenerateQuizAccessCode(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">↻ Regenerate Code</button>
                                             <button onclick="toggleQuizLiveStatus(${exam.timestamp})" style="${liveButtonStyle} border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${liveButtonText}</button>
@@ -5993,7 +6138,7 @@ The old code will stop working immediately.`)) return;
                             const maxScoreVal = Math.max(...subs.map(getNumericCorrect));
                             const topScorers = subs.filter(s => getNumericCorrect(s) === maxScoreVal);
                             const topScorerNames = topScorers
-                                .map(s => `${escapeHtml(s.student_name)} (${escapeHtml(resolveSubmissionSection(s))} — ${escapeHtml(s.score)})`)
+                                .map(s => `${escapeHtml(s.student_name)} (${escapeHtml(getSectionDisplayName(resolveSubmissionSection(s)))} — ${escapeHtml(s.score)})`)
                                 .join(', ');
 
                             html += `
@@ -6047,7 +6192,7 @@ The old code will stop working immediately.`)) return;
                                     } else {
                                         absentBannerHtml += `
                                             <div style="background:rgba(255,255,255,0.04); border:1px solid #333; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-size:11px; color:#999;">
-                                                ℹ️ No daily attendance log recorded by the Class Mayor for ${escapeHtml(dKey)}.
+                                                No daily attendance log recorded by the Class Mayor for ${escapeHtml(dKey)}.
                                             </div>
                                         `;
                                     }
@@ -6056,8 +6201,8 @@ The old code will stop working immediately.`)) return;
                                 html += `
                                     <div class="section-score-group">
                                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                                            <strong style="color:var(--accent); font-size:13px;">🏫 Section: ${escapeHtml(secKey)} (${secSubs.length} students)</strong>
-                                            <button data-sec="${escapeHtml(secKey)}" onclick="downloadQuizPDF(${exam.timestamp}, this.dataset.sec)" style="background:#7A4E2D; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:11px;">Export ${escapeHtml(secKey)} PDF</button>
+                                            <strong style="color:var(--accent); font-size:13px;">Section: ${escapeHtml(getSectionDisplayName(secKey))} (${secSubs.length} students)</strong>
+                                            <button data-sec="${escapeHtml(secKey)}" onclick="downloadQuizPDF(${exam.timestamp}, this.dataset.sec)" style="background:#7A4E2D; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:11px;">Export ${escapeHtml(getSectionDisplayName(secKey))} PDF</button>
                                         </div>
                                         ${absentBannerHtml}
                                         <div style="overflow-x:auto;">
@@ -7057,7 +7202,7 @@ The old code will stop working immediately.`)) return;
                                     const match = !qSch || s.name.toLowerCase().includes(qSch);
                                     return `
                                     <tr class="dev-school-row" data-search="${escapeHtml(s.name)}" style="border-bottom:1px solid #333; display:${match ? '' : 'none'};">
-                                        <td style="padding:6px;">🏫 <strong>${escapeHtml(s.name)}</strong></td>
+                                        <td style="padding:6px;"><strong>${escapeHtml(s.name)}</strong></td>
                                         <td style="padding:6px;">
                                             <button data-name="${escapeHtml(s.name)}" data-ts="${s.timestamp || ''}" onclick="devDeleteRegisteredSchool(this.dataset.name, this.dataset.ts)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Delete</button>
                                         </td>
