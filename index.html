@@ -2137,12 +2137,14 @@
 
         function isMultipleUseInviteCode(codeRow) {
             if (!codeRow) return false;
-            return String(codeRow.text || '').toUpperCase().startsWith('MTPL-');
+            if (codeRow.usage_mode) return codeRow.usage_mode === 'multiple';
+            return String(codeRow.code || codeRow.text || '').toUpperCase().startsWith('MTPL-');
         }
 
         function parseInviteCodeClaims(codeRow) {
-            if (!codeRow || !codeRow.author_name) return [];
-            const raw = String(codeRow.author_name).trim();
+            if (!codeRow) return [];
+            if (Array.isArray(codeRow.claims)) return codeRow.claims;
+            const raw = String(codeRow.claims || codeRow.author_name || codeRow.title || '').trim();
             if (!raw) return [];
             if (raw.startsWith('[')) {
                 try {
@@ -2231,10 +2233,9 @@
         async function fetchOneTimeCodesFromCloud() {
             try {
                 const { data, error } = await supabaseClient
-                    .from('posts')
-                    .select('id, timestamp, category, author, author_name, section_code, title, text, time')
-                    .eq('type', 'registry_invite_code')
-                    .order('timestamp', { ascending: false });
+                    .from('registry_invite_codes')
+                    .select('id, code, role_scope, usage_mode, school_name, section_code, claims, status, created_at')
+                    .order('created_at', { ascending: false });
 
                 if (!error && Array.isArray(data)) {
                     cachedOneTimeCodes = data;
@@ -2463,21 +2464,17 @@
                 ? 'MTPL'
                 : (chosenRole === 'teacher' ? 'TCH' : (chosenRole === 'mayor' ? 'MYR' : 'REG'));
             const codeString = `${prefix}-${randomChars}-${randomDigits}`;
-            const now = new Date();
-
             const record = {
-                category: usageMode === 'multiple' ? 'MULTI_ACTIVE' : 'UNUSED',
-                type: 'registry_invite_code',
-                author: chosenRole,
-                author_name: usageMode === 'multiple' ? '[]' : '',
-                title: presetSchool,
+                code: codeString,
+                role_scope: chosenRole,
+                usage_mode: usageMode,
+                school_name: presetSchool,
                 section_code: presetSection,
-                text: codeString,
-                timestamp: now.getTime(),
-                time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
+                claims: [],
+                status: usageMode === 'multiple' ? 'MULTI_ACTIVE' : 'UNUSED'
             };
 
-            const { error } = await supabaseClient.from('posts').insert([record]);
+            const { error } = await supabaseClient.from('registry_invite_codes').insert([record]);
             if (error) {
                 alert("Failed to create registry code: " + error.message);
             } else {
@@ -2486,13 +2483,12 @@
             }
         }
 
-        async function deleteOneTimeRegistryCode(timestamp) {
+        async function deleteOneTimeRegistryCode(codeId) {
             if (!isUserAdmin) return;
             const { error } = await supabaseClient
-                .from('posts')
+                .from('registry_invite_codes')
                 .delete()
-                .eq('type', 'registry_invite_code')
-                .eq('timestamp', timestamp);
+                .eq('id', codeId);
 
             if (!error) {
                 await fetchOneTimeCodesFromCloud();
@@ -2521,10 +2517,9 @@
             }
 
             const { data: codeRow, error } = await supabaseClient
-                .from('posts')
-                .select('id, timestamp, category, author, author_name, title, section_code, text')
-                .eq('type', 'registry_invite_code')
-                .eq('text', cleanCode)
+                .from('registry_invite_codes')
+                .select('id, code, role_scope, usage_mode, school_name, section_code, claims, status, created_at')
+                .eq('code', cleanCode)
                 .maybeSingle();
 
             if (error || !codeRow) {
@@ -2536,7 +2531,7 @@
             }
 
             const isMulti = isMultipleUseInviteCode(codeRow);
-            if (!isMulti && codeRow.category === 'USED') {
+            if (!isMulti && codeRow.status === 'USED') {
                 activeVerifiedInviteCodeRow = null;
                 if (statusBanner) statusBanner.innerHTML = `<span style="color:#ff6b6b; font-weight:bold;">❌ This 1-time code has already been used.</span>`;
                 if (step2Container) step2Container.classList.add('hidden');
@@ -2553,16 +2548,16 @@
             const secNameInput = document.getElementById('reg-section-name');
 
             if (roleSelect) {
-                if (codeRow.author === 'mayor' || codeRow.author === 'teacher') {
-                    roleSelect.value = codeRow.author;
+                if (codeRow.role_scope === 'mayor' || codeRow.role_scope === 'teacher') {
+                    roleSelect.value = codeRow.role_scope;
                     roleSelect.disabled = true;
                 } else {
                     roleSelect.disabled = false;
                 }
             }
 
-            if (schoolInput && codeRow.title) {
-                schoolInput.value = codeRow.title;
+            if (schoolInput && codeRow.school_name) {
+                schoolInput.value = codeRow.school_name;
                 schoolInput.readOnly = true;
                 schoolInput.style.opacity = '0.8';
             } else if (schoolInput) {
@@ -2585,12 +2580,12 @@
             onRegistryRoleChange();
             handleRegistryNameAutoFill();
 
-            const roleLabel = codeRow.author === 'teacher'
+            const roleLabel = codeRow.role_scope === 'teacher'
                 ? 'Teacher'
-                : (codeRow.author === 'mayor' ? 'Class Mayor' : 'Class Mayor or Teacher');
+                : (codeRow.role_scope === 'mayor' ? 'Class Mayor' : 'Class Mayor or Teacher');
             const usageTag = isMulti ? 'Multiple-Use Code' : '1-Time Code';
             const prefilledInfo = [
-                codeRow.title ? `School: ${escapeHtml(codeRow.title)}` : '',
+                codeRow.school_name ? `School: ${escapeHtml(codeRow.school_name)}` : '',
                 codeRow.section_code ? `Section: ${escapeHtml(codeRow.section_code)}` : ''
             ].filter(Boolean).join(' • ');
 
@@ -2608,10 +2603,9 @@
             }
 
             const { data: codeRow, error } = await supabaseClient
-                .from('posts')
-                .select('id, timestamp, category, author, author_name, title, section_code, text')
-                .eq('type', 'registry_invite_code')
-                .eq('text', cleanCode)
+                .from('registry_invite_codes')
+                .select('id, code, role_scope, usage_mode, school_name, section_code, claims, status, created_at')
+                .eq('code', cleanCode)
                 .maybeSingle();
 
             if (error || !codeRow) {
@@ -2620,29 +2614,29 @@
 
             const isMulti = isMultipleUseInviteCode(codeRow);
 
-            if (!isMulti && codeRow.category === 'USED') {
+            if (!isMulti && codeRow.status === 'USED') {
                 return { valid: false, reason: "This 1-time code has already been used and is no longer valid." };
             }
 
-            if (codeRow.author && codeRow.author !== 'any' && codeRow.author !== requestedRole) {
-                return { valid: false, reason: `This code is restricted to "${codeRow.author}" registration only.` };
+            if (codeRow.role_scope && codeRow.role_scope !== 'any' && codeRow.role_scope !== requestedRole) {
+                return { valid: false, reason: `This code is restricted to "${codeRow.role_scope}" registration only.` };
             }
 
             if (isMulti) {
                 const claims = parseInviteCodeClaims(codeRow);
-                if (registrantId && claims.some(c => c.includes(`[ID:${registrantId}]`))) {
+                if (registrantId && claims.some(c => String(c).includes(`[ID:${registrantId}]`))) {
                     return { valid: false, reason: "This ID Number has already registered using this Multiple-Use code." };
                 }
                 const entryWithId = registrantId ? `${registrantSummary} [ID:${registrantId}]` : registrantSummary;
                 const updatedClaims = [...claims, entryWithId];
 
                 const { error: multiUpdateErr } = await supabaseClient
-                    .from('posts')
+                    .from('registry_invite_codes')
                     .update({
-                        category: 'MULTI_ACTIVE',
-                        author_name: JSON.stringify(updatedClaims)
+                        status: 'MULTI_ACTIVE',
+                        claims: updatedClaims
                     })
-                    .eq('timestamp', codeRow.timestamp);
+                    .eq('id', codeRow.id);
 
                 if (multiUpdateErr) {
                     return { valid: false, reason: "Could not record registration on Multiple-Use code: " + multiUpdateErr.message };
@@ -2651,14 +2645,14 @@
             }
 
             const { data: updatedRows, error: updateErr } = await supabaseClient
-                .from('posts')
+                .from('registry_invite_codes')
                 .update({
-                    category: 'USED',
-                    author_name: registrantSummary
+                    status: 'USED',
+                    claims: [registrantSummary]
                 })
-                .eq('timestamp', codeRow.timestamp)
-                .eq('category', 'UNUSED')
-                .select('timestamp');
+                .eq('id', codeRow.id)
+                .eq('status', 'UNUSED')
+                .select('id');
 
             if (updateErr || !updatedRows || updatedRows.length === 0) {
                 return { valid: false, reason: "This 1-time code was just claimed by another user." };
@@ -2670,12 +2664,12 @@
         // --- ANTI-IMPERSONATION: HARDWARE FINGERPRINT + INCOGNITO DETECTOR + DEVICE BINDING ---
         function isDeviceBindingBlocked(binding) {
             if (!binding) return false;
-            return String(binding.category || '').includes('[BLOCKED]');
+            return Boolean(binding.is_blocked);
         }
 
-        async function toggleBlockStudentDevice(bindingTimestamp, studentName) {
+        async function toggleBlockStudentDevice(bindingId, studentName) {
             if (!isUserAdmin) return;
-            const binding = cachedDeviceBindings.find(b => Number(b.timestamp) === Number(bindingTimestamp));
+            const binding = cachedDeviceBindings.find(b => String(b.id) === String(bindingId));
             if (!binding) return;
 
             const currentlyBlocked = isDeviceBindingBlocked(binding);
@@ -2686,14 +2680,11 @@
                 return;
             }
 
-            await runGuardedAsyncAction(`toggle_block_${bindingTimestamp}`, async () => {
-                const baseCategory = String(binding.category || 'Unknown Device').replace(/\s*\[BLOCKED\]\s*/g, '').trim();
-                const updatedCategory = nextBlocked ? `${baseCategory} [BLOCKED]` : baseCategory;
-
+            await runGuardedAsyncAction(`toggle_block_${bindingId}`, async () => {
                 const { error } = await supabaseClient
-                    .from('posts')
-                    .update({ category: updatedCategory })
-                    .eq('timestamp', bindingTimestamp);
+                    .from('device_bindings')
+                    .update({ is_blocked: nextBlocked })
+                    .eq('id', bindingId);
 
                 if (error) {
                     alert("Failed to update device block status: " + error.message);
@@ -2812,26 +2803,24 @@
         async function fetchBindingForCurrentDevice(fpHash) {
             try {
                 const { data, error } = await supabaseClient
-                    .from('posts')
-                    .select('timestamp, category, author, author_name, text, time')
-                    .eq('type', 'device_binding')
-                    .eq('text', fpHash)
+                    .from('device_bindings')
+                    .select('id, user_id, user_name, section_code, device_label, fingerprint_hash, is_blocked, created_at')
+                    .eq('fingerprint_hash', fpHash)
                     .maybeSingle();
 
                 if (!error) return data || null;
             } catch (e) {
                 console.error("Single device binding check error:", e);
             }
-            return cachedDeviceBindings.find(b => b.text === fpHash) || null;
+            return cachedDeviceBindings.find(b => b.fingerprint_hash === fpHash) || null;
         }
 
         async function refreshDeviceBindingsFromCloud(sectionCode = null) {
             try {
                 let query = supabaseClient
-                    .from('posts')
-                    .select('timestamp, category, author, author_name, text, time, section_code')
-                    .eq('type', 'device_binding')
-                    .order('timestamp', { ascending: false });
+                    .from('device_bindings')
+                    .select('id, user_id, user_name, section_code, device_label, fingerprint_hash, is_blocked, created_at')
+                    .order('created_at', { ascending: false });
 
                 if (sectionCode && sectionCode !== 'ALL') {
                     query = query.eq('section_code', sectionCode);
@@ -2849,17 +2838,16 @@
         async function fetchBindingsForStudentId(studentId) {
             try {
                 const { data, error } = await supabaseClient
-                    .from('posts')
-                    .select('timestamp, category, author, author_name, section_code, text, time')
-                    .eq('type', 'device_binding')
-                    .eq('author', String(studentId))
-                    .order('timestamp', { ascending: true });
+                    .from('device_bindings')
+                    .select('id, user_id, user_name, section_code, device_label, fingerprint_hash, is_blocked, created_at')
+                    .eq('user_id', String(studentId))
+                    .order('created_at', { ascending: true });
 
                 if (!error && Array.isArray(data)) return data;
             } catch (e) {
                 console.error("Student device count fetch error:", e);
             }
-            return cachedDeviceBindings.filter(b => String(b.author) === String(studentId));
+            return cachedDeviceBindings.filter(b => String(b.user_id) === String(studentId));
         }
 
         async function verifyAndBindStudentDevice(matchedStudent, actionLabel = "access quizzes") {
@@ -2879,19 +2867,19 @@
             if (existingDeviceOwner && isDeviceBindingBlocked(existingDeviceOwner)) {
                 return {
                     allowed: false,
-                    reason: `THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA\n\nRegistered Owner: ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})\n\nThis specific device is disabled from entering quizzes or posting confessions. Contact the Developer if you believe this is a mistake.`
+                    reason: `THIS DEVICE HAS BEEN MARKED BLOCKED BY VANYA\n\nRegistered Owner: ${existingDeviceOwner.user_name} (ID: ${existingDeviceOwner.user_id})\n\nThis specific device is disabled from entering quizzes or posting confessions. Contact the Developer if you believe this is a mistake.`
                 };
             }
 
-            if (existingDeviceOwner && String(existingDeviceOwner.author) !== String(matchedStudent.student_id)) {
+            if (existingDeviceOwner && String(existingDeviceOwner.user_id) !== String(matchedStudent.student_id)) {
                 return {
                     allowed: false,
-                    reason: `DEVICE BOUNDED TO ANOTHER USER\n\nThis physical device is already registered to:\n• ${existingDeviceOwner.author_name} (ID: ${existingDeviceOwner.author})\n\nYou cannot log in as ${matchedStudent.full_name} from this device unless your Section Mayor or Developer unbinds it first.`
+                    reason: `DEVICE BOUNDED TO ANOTHER USER\n\nThis physical device is already registered to:\n• ${existingDeviceOwner.user_name} (ID: ${existingDeviceOwner.user_id})\n\nYou cannot log in as ${matchedStudent.full_name} from this device unless your Section Mayor or Developer unbinds it first.`
                 };
             }
 
             const studentDevices = await fetchBindingsForStudentId(matchedStudent.student_id);
-            const alreadyRegisteredThisDevice = existingDeviceOwner || studentDevices.find(d => d.text === fpHash);
+            const alreadyRegisteredThisDevice = existingDeviceOwner || studentDevices.find(d => d.fingerprint_hash === fpHash);
 
             if (alreadyRegisteredThisDevice) {
                 if (isDeviceBindingBlocked(alreadyRegisteredThisDevice)) {
@@ -2905,7 +2893,7 @@
 
             if (studentDevices.length >= MAX_DEVICES_PER_STUDENT) {
                 const registeredSummary = studentDevices
-                    .map((d, idx) => `${idx + 1}. ${String(d.category || 'Device').replace(/\s*\[BLOCKED\]\s*/g, '')}`)
+                    .map((d, idx) => `${idx + 1}. ${d.device_label || 'Device'}`)
                     .join('\n');
                 return {
                     allowed: false,
@@ -2913,40 +2901,41 @@
                 };
             }
 
-            const now = new Date();
             const bindingRecord = {
-                category: getDeviceSummaryLabel(),
-                type: 'device_binding',
-                author: matchedStudent.student_id,
-                author_name: matchedStudent.full_name,
+                user_id: String(matchedStudent.student_id),
+                user_name: matchedStudent.full_name,
                 section_code: matchedStudent.section_code || 'BTVTED-1K2',
-                text: fpHash,
-                timestamp: now.getTime(),
-                time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
+                device_label: getDeviceSummaryLabel(),
+                fingerprint_hash: fpHash,
+                is_blocked: false
             };
-            const { error } = await supabaseClient.from('posts').insert([bindingRecord]);
+            const { data: insertedBinding, error } = await supabaseClient
+                .from('device_bindings')
+                .insert([bindingRecord])
+                .select()
+                .maybeSingle();
             if (!error) {
-                cachedDeviceBindings.unshift(bindingRecord);
+                cachedDeviceBindings.unshift(insertedBinding || bindingRecord);
             }
 
             return { allowed: true, fpHash, slotsUsed: studentDevices.length + 1 };
         }
 
-        async function unbindStudentDevice(bindingTimestamp, studentName) {
+        async function unbindStudentDevice(bindingId, studentName) {
             const canUnbind = isUserAdmin || (currentOfficerSession && ['mayor', 'teacher'].includes(currentOfficerSession.role));
             if (!canUnbind) return;
             if (!(await showCustomConfirmDialog({ title: "Unbind Device", message: `Unbind registered device for ${studentName}? They will be able to register a new device on their next login.`, confirmText: "Unbind" }))) return;
 
             const { error } = await supabaseClient
-                .from('posts')
+                .from('device_bindings')
                 .delete()
-                .eq('timestamp', bindingTimestamp);
+                .eq('id', bindingId);
 
             if (error) {
                 alert("Failed to unbind device: " + error.message);
             } else {
                 alert(`Device binding removed for ${studentName}.`);
-                cachedDeviceBindings = cachedDeviceBindings.filter(b => Number(b.timestamp) !== Number(bindingTimestamp));
+                cachedDeviceBindings = cachedDeviceBindings.filter(b => String(b.id) !== String(bindingId));
                 renderFeed();
             }
         }
@@ -2956,9 +2945,9 @@
             if (!(await showCustomConfirmDialog({ title: "Reset All Devices", message: "Reset ALL registered student devices? Every student will re-bind their device on next login.", confirmText: "Reset All" }))) return;
 
             const { error } = await supabaseClient
-                .from('posts')
+                .from('device_bindings')
                 .delete()
-                .eq('type', 'device_binding');
+                .neq('id', 0);
 
             if (error) {
                 alert("Failed to reset devices: " + error.message);
@@ -2997,10 +2986,9 @@
             }
 
             const { error } = await supabaseClient
-                .from('posts')
+                .from('device_bindings')
                 .delete()
-                .eq('type', 'device_binding')
-                .eq('text', fpHash);
+                .eq('fingerprint_hash', fpHash);
 
             if (error) {
                 return {
@@ -3009,7 +2997,7 @@
                 };
             }
 
-            cachedDeviceBindings = cachedDeviceBindings.filter(b => b.text !== fpHash);
+            cachedDeviceBindings = cachedDeviceBindings.filter(b => b.fingerprint_hash !== fpHash);
             clearStudentIdentity();
             clearAllExamTimers();
             activeQuizRuntimeState = null;
@@ -3019,7 +3007,7 @@
 
             return {
                 ok: true,
-                message: `Device unbound from <strong>${escapeHtml(binding.author_name)}</strong> (ID: ${escapeHtml(binding.author)})! This device can now be registered to a new student.`
+                message: `Device unbound from <strong>${escapeHtml(binding.user_name)}</strong> (ID: ${escapeHtml(binding.user_id)})! This device can now be registered to a new student.`
             };
         }
 
@@ -3451,7 +3439,7 @@
                 const fpHash = await computeHardwareFingerprint();
                 const existingBinding = await fetchBindingForCurrentDevice(fpHash);
                 if (existingBinding && isDeviceBindingBlocked(existingBinding)) {
-                    alert(`ACCESS DISABLED FOR THIS DEVICE\n\nThis device (${existingBinding.author_name}) has been marked for unusual activity reports found by Vanya, that include taking a quiz for someone.`);
+                    alert(`ACCESS DISABLED FOR THIS DEVICE\n\nThis device (${existingBinding.user_name}) has been marked for unusual activity reports found by Vanya, that include taking a quiz for someone.`);
                     return;
                 }
 
@@ -3495,7 +3483,7 @@
                 .channel('schema-db-changes')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
                     const rowType = (payload.new && payload.new.type) || (payload.old && payload.old.type);
-                    if (rowType === 'device_binding' || rowType === 'visit_log' || rowType === 'registry_invite_code' || rowType === 'daily_attendance' || rowType === 'registered_school') return;
+                    if (rowType === 'visit_log' || rowType === 'daily_attendance' || rowType === 'registered_school') return;
                     document.getElementById('notification-banner').classList.add('show');
                 })
                 .subscribe();
@@ -3578,7 +3566,7 @@
                 const { data: postsData, error: postsError } = await supabaseClient
                     .from('posts')
                     .select(selectCols)
-                    .not('type', 'in', '("device_binding","visit_log","registry_invite_code","daily_attendance","registered_school")')
+                    .not('type', 'in', '("visit_log","daily_attendance","registered_school")')
                     .order('timestamp', { ascending: false })
                     .limit(150);
 
@@ -3859,8 +3847,8 @@
             if (!matchedStudent && !isUserAdmin) {
                 const fpHash = await computeHardwareFingerprint();
                 const deviceBinding = await fetchBindingForCurrentDevice(fpHash);
-                if (deviceBinding && deviceBinding.author) {
-                    matchedStudent = await lookupStudentInCloud(deviceBinding.section_code || 'ALL', deviceBinding.author);
+                if (deviceBinding && deviceBinding.user_id) {
+                    matchedStudent = await lookupStudentInCloud(deviceBinding.section_code || 'ALL', deviceBinding.user_id);
                 }
             }
 
@@ -4781,7 +4769,7 @@ The old code will stop working immediately.`)) return;
                     return;
                 }
 
-                const previewCodeRow = activeVerifiedInviteCodeRow && activeVerifiedInviteCodeRow.text === oneTimeCode
+                const previewCodeRow = activeVerifiedInviteCodeRow && activeVerifiedInviteCodeRow.code === oneTimeCode
                     ? activeVerifiedInviteCodeRow
                     : await verifyAndApplyInviteCodePreview(true);
 
@@ -4790,11 +4778,11 @@ The old code will stop working immediately.`)) return;
                     return;
                 }
 
-                const roleChoice = (previewCodeRow.author === 'mayor' || previewCodeRow.author === 'teacher')
-                    ? previewCodeRow.author
+                const roleChoice = (previewCodeRow.role_scope === 'mayor' || previewCodeRow.role_scope === 'teacher')
+                    ? previewCodeRow.role_scope
                     : document.getElementById('reg-role-select').value;
 
-                const schoolName = (previewCodeRow.title || document.getElementById('reg-school-name').value).trim();
+                const schoolName = (previewCodeRow.school_name || document.getElementById('reg-school-name').value).trim();
                 const sectionCode = normalizeSectionCode(previewCodeRow.section_code || document.getElementById('reg-section-code').value);
                 const sectionName = (document.getElementById('reg-section-name')?.value || '').trim() || sectionCode.replace('-', ' ');
                 const idNumber = document.getElementById('reg-user-id').value.trim();
@@ -5526,10 +5514,10 @@ The old code will stop working immediately.`)) return;
             `;
 
             searchedMembers.forEach(st => {
-                const bound = cachedDeviceBindings.find(b => b.author === st.student_id);
+                const bound = cachedDeviceBindings.find(b => String(b.user_id) === String(st.student_id));
                 const roleBadgeClass = st.role === 'mayor' ? 'role-mayor' : (st.role === 'teacher' ? 'role-teacher' : (st.role === 'group_leader' ? 'role-leader' : 'role-student'));
                 const deviceCell = bound
-                    ? `<span style="color:#a3e635;">Bound</span> <button data-ts="${bound.timestamp}" data-name="${escapeHtml(st.full_name)}" onclick="unbindStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:#444; color:#fff; border:none; padding:2px 6px; border-radius:3px; font-size:10px; cursor:pointer;">Unbind</button>`
+                    ? `<span style="color:#a3e635;">Bound</span> <button data-id="${escapeHtml(bound.id)}" data-name="${escapeHtml(st.full_name)}" onclick="unbindStudentDevice(this.dataset.id, this.dataset.name)" style="background:#444; color:#fff; border:none; padding:2px 6px; border-radius:3px; font-size:10px; cursor:pointer;">Unbind</button>`
                     : `<span style="color:#777;">Not bound</span>`;
                 const rowSearch = `${st.student_id || ''} ${st.full_name || ''} ${st.nickname || ''} ${st.section_code || ''} ${st.role || ''} ${st.group_label || ''}`;
 
@@ -6609,8 +6597,8 @@ The old code will stop working immediately.`)) return;
                     }
 
                     if (!matchedStudent) {
-                        if (existingBinding && existingBinding.author) {
-                            matchedStudent = await lookupStudentInCloud(existingBinding.section_code || 'ALL', existingBinding.author);
+                        if (existingBinding && existingBinding.user_id) {
+                            matchedStudent = await lookupStudentInCloud(existingBinding.section_code || 'ALL', existingBinding.user_id);
                         }
                     }
 
@@ -6766,7 +6754,7 @@ The old code will stop working immediately.`)) return;
         }
 
         function renderRegistryPortal(feed) {
-            const codeFromUrl = pendingUrlInviteCode || activeVerifiedInviteCodeRow?.text || '';
+            const codeFromUrl = pendingUrlInviteCode || activeVerifiedInviteCodeRow?.code || '';
             const isCodeLockedFromUrl = Boolean(pendingUrlInviteCode);
 
             let html = `
@@ -6856,11 +6844,11 @@ The old code will stop working immediately.`)) return;
                                 const claims = parseInviteCodeClaims(c);
                                 const statusLabel = isMulti
                                     ? `<span style="color:#38bdf8; font-weight:bold;">MULTI-USE (${claims.length} claimed)</span>`
-                                    : (c.category === 'USED'
-                                        ? `<span style="color:#ff6b6b;">USED${c.author_name ? ' by ' + escapeHtml(c.author_name) : ''}</span>`
+                                    : (c.status === 'USED'
+                                        ? `<span style="color:#ff6b6b;">USED${claims.length ? ' by ' + escapeHtml(claims[0]) : ''}</span>`
                                         : `<span style="color:#a3e635; font-weight:bold;">UNUSED</span>`);
                                 const presetMeta = [
-                                    c.title ? `School: ${escapeHtml(c.title)}` : '',
+                                    c.school_name ? `School: ${escapeHtml(c.school_name)}` : '',
                                     c.section_code ? `Sec: ${escapeHtml(c.section_code)}` : ''
                                 ].filter(Boolean).join(' | ');
                                 const claimsListHtml = isMulti && claims.length > 0
@@ -6870,15 +6858,15 @@ The old code will stop working immediately.`)) return;
                                 return `
                                     <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:6px; padding:6px 0; border-bottom:1px solid #282828;">
                                         <div style="flex:1; min-width:200px;">
-                                            <code style="color:#fff; background:#222; padding:2px 6px; border-radius:4px;">${escapeHtml(c.text)}</code>
-                                            <span style="font-size:11px; color:#aaa;">[${escapeHtml(c.author || 'any')}]</span>
+                                            <code style="color:#fff; background:#222; padding:2px 6px; border-radius:4px;">${escapeHtml(c.code)}</code>
+                                            <span style="font-size:11px; color:#aaa;">[${escapeHtml(c.role_scope || 'any')}]</span>
                                             ${presetMeta ? `<div style="font-size:10px; color:#d1a954; margin-top:2px;">${presetMeta}</div>` : ''}
                                             ${claimsListHtml}
                                         </div>
                                         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                                             ${statusLabel}
-                                            <button data-code="${escapeHtml(c.text)}" onclick="copyInviteMagicLink(this.dataset.code)" style="background:#1d4ed8; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:10px; font-weight:bold; cursor:pointer;">Copy Link</button>
-                                            <button onclick="deleteOneTimeRegistryCode(${c.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">✕</button>
+                                            <button data-code="${escapeHtml(c.code)}" onclick="copyInviteMagicLink(this.dataset.code)" style="background:#1d4ed8; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:10px; font-weight:bold; cursor:pointer;">Copy Link</button>
+                                            <button onclick="deleteOneTimeRegistryCode(${c.id})" style="background:#9b2226; color:#fff; border:none; padding:2px 6px; border-radius:4px; font-size:10px; cursor:pointer;">✕</button>
                                         </div>
                                     </div>
                                 `;
@@ -6915,7 +6903,7 @@ The old code will stop working immediately.`)) return;
                 const qDev = deviceRegistrySearchQuery;
                 const filteredBindings = cachedDeviceBindings.filter(b => {
                     if (!qDev) return true;
-                    const hay = `${b.author_name || ''} ${b.author || ''} ${b.section_code || ''} ${b.category || ''}`.toLowerCase();
+                    const hay = `${b.user_name || ''} ${b.user_id || ''} ${b.section_code || ''} ${b.device_label || ''}`.toLowerCase();
                     return hay.includes(qDev);
                 });
 
@@ -6946,19 +6934,19 @@ The old code will stop working immediately.`)) return;
                                 </tr>
                                 ${filteredBindings.length === 0 ? `<tr><td colspan="4" style="padding:8px; color:#888;">No matching devices found.</td></tr>` : filteredBindings.map(b => {
                                     const blocked = isDeviceBindingBlocked(b);
-                                    const cleanDevLabel = String(b.category || 'Unknown').replace(/\s*\[BLOCKED\]\s*/g, '').trim();
-                                    const searchBlob = `${b.author_name || ''} ${b.author || ''} ${b.section_code || ''} ${cleanDevLabel}`;
+                                    const cleanDevLabel = String(b.device_label || 'Unknown').trim();
+                                    const searchBlob = `${b.user_name || ''} ${b.user_id || ''} ${b.section_code || ''} ${cleanDevLabel}`;
                                     return `
                                     <tr class="dev-device-binding-row" data-search="${escapeHtml(searchBlob)}" style="border-bottom:1px solid #333; ${blocked ? 'background:#2b1111;' : ''}">
                                         <td style="padding:6px;">
-                                            <strong>${escapeHtml(b.author_name)}</strong>
+                                            <strong>${escapeHtml(b.user_name)}</strong>
                                             ${blocked ? `<span style="background:#d90429; color:#fff; padding:1px 6px; border-radius:8px; font-size:10px; font-weight:bold; margin-left:4px;">BLOCKED</span>` : ''}
                                         </td>
-                                        <td style="padding:6px;">${escapeHtml(b.author)} <span style="color:#888;">(${escapeHtml(b.section_code || 'ALL')})</span></td>
-                                        <td style="padding:6px;">${escapeHtml(cleanDevLabel)} <span style="color:#888;">[${escapeHtml(String(b.text || '').slice(0, 10))}...]</span></td>
+                                        <td style="padding:6px;">${escapeHtml(b.user_id)} <span style="color:#888;">(${escapeHtml(b.section_code || 'ALL')})</span></td>
+                                        <td style="padding:6px;">${escapeHtml(cleanDevLabel)} <span style="color:#888;">[${escapeHtml(String(b.fingerprint_hash || '').slice(0, 10))}...]</span></td>
                                         <td style="padding:6px; display:flex; gap:5px; flex-wrap:wrap;">
-                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="toggleBlockStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:${blocked ? '#2a9d8f' : '#b45309'}; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">${blocked ? 'Unblock' : 'Block'}</button>
-                                            <button data-ts="${b.timestamp}" data-name="${escapeHtml(b.author_name)}" onclick="unbindStudentDevice(Number(this.dataset.ts), this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Unbind</button>
+                                            <button data-id="${escapeHtml(b.id)}" data-name="${escapeHtml(b.user_name)}" onclick="toggleBlockStudentDevice(this.dataset.id, this.dataset.name)" style="background:${blocked ? '#2a9d8f' : '#b45309'}; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">${blocked ? 'Unblock' : 'Block'}</button>
+                                            <button data-id="${escapeHtml(b.id)}" data-name="${escapeHtml(b.user_name)}" onclick="unbindStudentDevice(this.dataset.id, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">Unbind</button>
                                         </td>
                                     </tr>
                                 `}).join('')}
