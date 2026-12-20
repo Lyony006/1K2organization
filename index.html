@@ -7,9 +7,7 @@
 
     <!-- Supabase JS Client CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <!-- jsPDF & jsPDF AutoTable CDN for PDF generation -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <!-- jsPDF & jsPDF AutoTable are lazy-loaded on demand via loadJsPDF() to reduce initial payload -->
 
     <style>
         /* --- THEME DEFINITIONS WITH BACKGROUND IMAGES --- */
@@ -1288,14 +1286,7 @@
             const themeSelect = document.getElementById('theme-select');
             if (themeSelect) themeSelect.value = savedTheme;
             
-            window.addEventListener('load', () => {
-                setTimeout(() => {
-                    backgroundImagesList.forEach(imgUrl => {
-                        const img = new Image();
-                        img.src = imgUrl;
-                    });
-                }, 1000);
-            });
+            // Removed eager preloading of all theme backgrounds to cut static bandwidth by ~6x at scale.
 
             const confessionTextarea = document.getElementById('confession-text');
             if (confessionTextarea) {
@@ -1858,9 +1849,12 @@
             if (inputTokens.length === 0) return false;
 
             const recordTokens = normalizeNameTokens(studentRow.full_name);
-            if (recordTokens.length === 0) return false;
+            const lastTokens = normalizeNameTokens(studentRow.last_name);
+            const combinedTokens = Array.from(new Set([...recordTokens, ...lastTokens]));
+            if (combinedTokens.length === 0) return false;
 
-            if (inputTokens.length === recordTokens.length) {
+            // Exact multiset match (handles "Last, First" vs "First Last")
+            if (recordTokens.length > 0 && inputTokens.length === recordTokens.length) {
                 const sortedIn = [...inputTokens].sort();
                 const sortedRec = [...recordTokens].sort();
                 if (sortedIn.every((tok, idx) => tok === sortedRec[idx])) {
@@ -1868,23 +1862,12 @@
                 }
             }
 
-            const inputNoInitials = inputTokens.filter(t => t.length > 1);
-            const recordNoInitials = recordTokens.filter(t => t.length > 1);
-            if (inputNoInitials.length >= 2 && inputNoInitials.length === recordNoInitials.length) {
-                const sortedInNoInit = [...inputNoInitials].sort();
-                const sortedRecNoInit = [...recordNoInitials].sort();
-                if (sortedInNoInit.every((tok, idx) => tok === sortedRecNoInit[idx])) {
-                    return true;
-                }
-            }
-
-            const lastTokens = normalizeNameTokens(studentRow.last_name);
-            if (inputNoInitials.length >= 2 && lastTokens.length > 0) {
-                const allInputTokensInRecord = inputNoInitials.every(tok => recordNoInitials.includes(tok));
-                const includesLastName = lastTokens.every(lt => inputNoInitials.includes(lt));
-                if (allInputTokensInRecord && includesLastName) {
-                    return true;
-                }
+            // Subset match (handles missing middle names/initials in either direction)
+            const allInputInRecord = inputTokens.every(tok =>
+                combinedTokens.some(recTok => recTok === tok || (tok.length === 1 && recTok.startsWith(tok)))
+            );
+            if (allInputInRecord && inputTokens.length >= 2) {
+                return true;
             }
 
             return false;
@@ -2020,19 +2003,37 @@
         async function lookupStudentMatchesByInput(rawInput, optionalSectionCode = null) {
             const cleanInput = String(rawInput || '').trim();
             if (!cleanInput) return [];
+            const escapedTerm = cleanInput.replace(/[%_,()]/g, ' ').trim();
+            const searchTokens = normalizeNameTokens(cleanInput).filter(t => t.length >= 2);
+            const primaryToken = (searchTokens[0] || escapedTerm).replace(/[%_,()]/g, '');
 
             let allCandidates = [];
             try {
                 let query = supabaseClient
                     .from('students')
-                    .select('student_id, section_code, school_name, last_name, full_name, nickname, role, group_label');
+                    .select('student_id, section_code, school_name, last_name, full_name, nickname, role, group_label')
+                    .or(`student_id.eq.${escapedTerm},full_name.ilike.%${primaryToken}%,last_name.ilike.%${primaryToken}%,nickname.ilike.%${primaryToken}%`)
+                    .limit(30);
 
                 if (optionalSectionCode) {
                     query = query.eq('section_code', optionalSectionCode);
                 }
 
                 const { data, error } = await query;
-                if (!error && Array.isArray(data) && data.length > 0) {
+                if (error) {
+                    console.warn("Supabase student OR lookup error, retrying broad fetch:", error.message);
+                    let fallbackQuery = supabaseClient
+                        .from('students')
+                        .select('student_id, section_code, school_name, last_name, full_name, nickname, role, group_label')
+                        .limit(200);
+                    if (optionalSectionCode) {
+                        fallbackQuery = fallbackQuery.eq('section_code', optionalSectionCode);
+                    }
+                    const { data: broadData } = await fallbackQuery;
+                    if (Array.isArray(broadData)) {
+                        allCandidates = broadData;
+                    }
+                } else if (Array.isArray(data)) {
                     allCandidates = data;
                 }
             } catch (e) {
@@ -2042,8 +2043,24 @@
             try {
                 const { data: tData, error: tErr } = await supabaseClient
                     .from('teachers')
-                    .select('teacher_id, section_code, school_name, last_name, full_name, nickname, role, group_label');
-                if (!tErr && Array.isArray(tData)) {
+                    .select('teacher_id, section_code, school_name, last_name, full_name, nickname, role, group_label')
+                    .or(`teacher_id.eq.${escapedTerm},full_name.ilike.%${primaryToken}%,last_name.ilike.%${primaryToken}%,nickname.ilike.%${primaryToken}%`)
+                    .limit(30);
+                if (tErr) {
+                    console.warn("Supabase teachers OR lookup error, retrying broad fetch:", tErr.message);
+                    const { data: broadTData } = await supabaseClient
+                        .from('teachers')
+                        .select('teacher_id, section_code, school_name, last_name, full_name, nickname, role, group_label')
+                        .limit(100);
+                    if (Array.isArray(broadTData)) {
+                        broadTData.forEach(t => {
+                            const normT = normalizeTeacherRowToProfile(t);
+                            if (!optionalSectionCode || normT.section_code === 'ALL' || normT.section_code === optionalSectionCode) {
+                                allCandidates.push(normT);
+                            }
+                        });
+                    }
+                } else if (Array.isArray(tData)) {
                     tData.forEach(t => {
                         const normT = normalizeTeacherRowToProfile(t);
                         if (!optionalSectionCode || normT.section_code === 'ALL' || normT.section_code === optionalSectionCode) {
@@ -2943,8 +2960,8 @@
                 alert("Failed to unbind device: " + error.message);
             } else {
                 alert(`Device binding removed for ${studentName}.`);
-                cachedDeviceBindings = cachedDeviceBindings.filter(b => String(b.id) !== String(bindingId));
-                renderFeed();
+                await refreshDeviceBindingsFromCloud(isUserAdmin ? 'ALL' : (currentOfficerSession?.section_code || null));
+                await fetchDataFromCloud(true);
             }
         }
 
@@ -3485,16 +3502,37 @@
             btnElem.innerText = bodyElem.classList.contains('collapsed') ? "▼ Expand" : "▲ Collapse";
         }
 
+        let feedPollIntervalId = null;
+        let lastFeedPollTimestamp = Date.now();
+
         function startRealtimeListener() {
-            if (realTimeSubscription) supabaseClient.removeChannel(realTimeSubscription);
-            realTimeSubscription = supabaseClient
-                .channel('schema-db-changes')
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'posts' }, (payload) => {
-                    const rowType = (payload.new && payload.new.type) || (payload.old && payload.old.type);
-                    if (rowType === 'visit_log' || rowType === 'daily_attendance' || rowType === 'registered_school') return;
-                    document.getElementById('notification-banner').classList.add('show');
-                })
-                .subscribe();
+            // Disabled global WebSocket postgres_changes subscription to avoid connection exhaustion at 50k+ users.
+            // Uses lightweight polling every 90 seconds checking only for newly created posts.
+            if (realTimeSubscription) {
+                try { supabaseClient.removeChannel(realTimeSubscription); } catch (_) {}
+                realTimeSubscription = null;
+            }
+            if (feedPollIntervalId) clearInterval(feedPollIntervalId);
+            lastFeedPollTimestamp = Date.now();
+
+            feedPollIntervalId = setInterval(async () => {
+                if (document.hidden) return;
+                try {
+                    const { data, error } = await supabaseClient
+                        .from('posts')
+                        .select('timestamp, type')
+                        .gt('timestamp', lastFeedPollTimestamp)
+                        .not('type', 'in', '("visit_log","daily_attendance","registered_school")')
+                        .limit(1);
+                    if (!error && Array.isArray(data) && data.length > 0) {
+                        lastFeedPollTimestamp = Math.max(lastFeedPollTimestamp, Number(data[0].timestamp) || Date.now());
+                        const banner = document.getElementById('notification-banner');
+                        if (banner) banner.classList.add('show');
+                    }
+                } catch (_) {
+                    // Fail silently on transient poll errors
+                }
+            }, 90000);
         }
 
         function dismissAndRefresh() {
@@ -3656,6 +3694,28 @@
             return [];
         }
 
+        // --- EXAM ALERT STRIKE SUPPRESSION & LOCAL DAY BOUNDS HELPERS ---
+        let examAlertSuppressedUntil = 0;
+
+        function showExamSafeAlert(message) {
+            examAlertSuppressedUntil = Date.now() + 1200;
+            strikeAlertInProgress = true;
+            try {
+                alert(message);
+            } finally {
+                lastStrikeTimestamp = Date.now();
+                examTrackerArmedAt = Date.now() + 1800;
+                strikeAlertInProgress = false;
+            }
+        }
+
+        function getLocalDayBoundsMs(dateInput = new Date()) {
+            const d = new Date(dateInput);
+            const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+            const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime();
+            return { start, end };
+        }
+
         // --- STUDENT / TEACHER LOGIN BY FULL NAME (TEACHER QUIZZES ONLY APPEAR VIA CHATBOT ACCESS CODE) ---
         async function loginExamStudent() {
             const triggerBtn = document.querySelector('.exam-gate-container-s button');
@@ -3761,12 +3821,13 @@
                 .eq('student_id', matchedStudent.student_id);
             cachedMySubmissions = mySubs || [];
 
-            const studentSection = matchedStudent.section_code || 'BTVTED-1K2';
+            const studentSection = normalizeSectionCode(matchedStudent.section_code || 'BTVTED-1K2');
             const sectionExams = cachedPosts.filter(p => {
                 if (p.type !== 'exam_quiz' || p.is_live === false) return false;
                 const meta = parseExamMetadata(p);
                 if (isTeacherGatedQuiz(p, meta) && !isQuizUnlockedViaChatbot(p, meta)) return false;
-                return (!p.section_code || p.section_code === 'ALL' || p.section_code === studentSection);
+                const examSec = normalizeSectionCode(p.section_code || 'ALL');
+                return (!examSec || examSec === 'ALL' || examSec === studentSection);
             });
 
             sectionExams.forEach(exam => {
@@ -3798,9 +3859,9 @@
 
             if (isBlockedForAnyActiveQuiz) {
                 if (todayAbsenceCheck.absent) {
-                    alert(`ABSENT TODAY (${getLocalDateKey()}):\n\nYour Class Mayor marked you ABSENT for today (${studentSection}). Students marked absent for the day cannot take a teacher's quiz.`);
+                    showExamSafeAlert(`ABSENT TODAY (${getLocalDateKey()}):\n\nYour Class Mayor marked you ABSENT for today (${studentSection}). Students marked absent for the day cannot take a teacher's quiz.`);
                 } else {
-                    alert("The teacher/developer did not allow you to take this particular live quiz right now.");
+                    showExamSafeAlert("The teacher/developer did not allow you to take this particular live quiz right now.");
                 }
                 return;
             }
@@ -3817,15 +3878,8 @@
             };
             examStrikes = 0;
 
-            const uncompleted = sectionExams.filter(
-                ex => !(ex.submissions && ex.submissions.some(s => s.student_id === matchedStudent.student_id))
-            );
-
-            if (uncompleted.length === 1) {
-                await selectStudentQuiz(uncompleted[0].timestamp);
-            } else {
-                renderFeed();
-            }
+            // Always show the list of remaining uncompleted quizzes (never auto-launch one)
+            renderFeed();
         }
 
         // --- ENTER QUIZ VIA CHATBOT ACCESS CODE + ON-THE-FLY STUDENT & SECTION REGISTRATION ---
@@ -4172,7 +4226,7 @@
             }
 
             if (currentExamSession.identifier !== "ADMIN") {
-                alert(`ID No. ${idNumber} (${currentExamSession.sectionCode})\nGreetings dear ${fullName}, you are entering "${quizTitle}" uploaded by ${authorName} (${timeStr}${perQStr}, ${numQuestions} questions).\n\nMode: ${flowStr}\nReminder: ${strikesLimit}. Switching tabs or leaving the exam window will record a violation strike.\n\nThis examination is monitored by Vanya.\n\nGood luck ${nickname}! Press OK to begin.`);
+                showExamSafeAlert(`ID No. ${idNumber} (${currentExamSession.sectionCode})\nGreetings dear ${fullName}, you are entering "${quizTitle}" uploaded by ${authorName} (${timeStr}${perQStr}, ${numQuestions} questions).\n\nMode: ${flowStr}\nReminder: ${strikesLimit}. Switching tabs or leaving the exam window will record a violation strike.\n\nThis examination is monitored by Vanya.\n\nGood luck ${nickname}! Press OK to begin.`);
             }
 
             renderFeed();
@@ -4802,7 +4856,7 @@ The old code will stop working immediately.`)) return;
             return foundStudent ? foundStudent.section_code : 'UNASSIGNED';
         }
 
-        function downloadQuizPDF(examTimestamp, sectionFilter = null) {
+        async function downloadQuizPDF(examTimestamp, sectionFilter = null) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
             if (!exam || !exam.submissions || exam.submissions.length === 0) {
                 alert("No submissions available to export for this quiz.");
@@ -4836,6 +4890,21 @@ The old code will stop working immediately.`)) return;
 
             processedSubs.sort((a, b) => a.section.localeCompare(b.section) || a.fullName.localeCompare(b.fullName));
 
+            if (!window.jspdf || !window.jspdf.jsPDF) {
+                await new Promise((resolve, reject) => {
+                    const s1 = document.createElement('script');
+                    s1.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+                    s1.onload = () => {
+                        const s2 = document.createElement('script');
+                        s2.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js';
+                        s2.onload = resolve;
+                        s2.onerror = reject;
+                        document.head.appendChild(s2);
+                    };
+                    s1.onerror = reject;
+                    document.head.appendChild(s1);
+                });
+            }
             const { jsPDF } = window.jspdf;
             const doc = new jsPDF();
 
@@ -5976,7 +6045,7 @@ The old code will stop working immediately.`)) return;
                         <button onclick="openSpectatorScoreboard()" style="background:#1d4ed8; color:#fff; border:none; padding:6px 14px; border-radius:4px; font-weight:bold; cursor:pointer;">♖ ${isTeacher ? 'View My Quiz Scores' : 'View Section-Separated Scores'}</button>
                     </div>
                     <div class="author-quescreator" style="max-width:100%; margin-bottom: 25px;">
-                        <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>sch
+                        <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
@@ -6360,7 +6429,8 @@ The old code will stop working immediately.`)) return;
                     clearInterval(activeExamTimers[examTimestamp]);
                     delete activeExamTimers[examTimestamp];
                     alert("Time is up! Your examination is being automatically submitted.");
-                    submitStudentExam(examTimestamp);
+                    const jitterMs = Math.floor(Math.random() * 2000);
+                    setTimeout(() => submitStudentExam(examTimestamp), jitterMs);
                 }
             }, 1000);
         }
@@ -6507,9 +6577,21 @@ The old code will stop working immediately.`)) return;
                     }
                 }
 
-                const { error } = await supabaseClient.from('submissions').insert([submissionData]);
-                if (error) {
-                    alert("Failed to submit exam score to server: " + error.message);
+                let lastInsertError = null;
+                for (let attempt = 1; attempt <= 3; attempt++) {
+                    const { error } = await supabaseClient.from('submissions').insert([submissionData]);
+                    if (!error) {
+                        lastInsertError = null;
+                        break;
+                    }
+                    lastInsertError = error;
+                    if (attempt < 3) {
+                        const backoffMs = 400 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 300);
+                        await new Promise(r => setTimeout(r, backoffMs));
+                    }
+                }
+                if (lastInsertError) {
+                    alert("Failed to submit exam score to server after 3 attempts: " + lastInsertError.message);
                     return;
                 }
             }
@@ -6662,6 +6744,7 @@ The old code will stop working immediately.`)) return;
             if (currentExamSession.identifier === "ADMIN") return;
 
             const now = Date.now();
+            if (now < examAlertSuppressedUntil) return;
             if (now < examTrackerArmedAt) return;
             if (strikeAlertInProgress) return;
             if (now - lastStrikeTimestamp < 1500) return;
@@ -6780,21 +6863,24 @@ The old code will stop working immediately.`)) return;
                     }
                     saveStudentIdentity(matchedStudent);
 
+                    const { start: dayStartMs, end: dayEndMs } = getLocalDayBoundsMs();
                     const { data: studentConfessions, error: confFetchErr } = await supabaseClient
                         .from('posts')
                         .select('id, timestamp')
                         .eq('category', 'CONFESSIONS')
                         .eq('author', String(matchedStudent.student_id))
+                        .gte('timestamp', dayStartMs)
+                        .lte('timestamp', dayEndMs)
                         .limit(MAX_CONFESSIONS_PER_STUDENT + 1);
 
                     if (confFetchErr) {
-                        return alert("Could not verify confession limit right now. Please try again.");
+                        return alert("Could not verify daily confession limit right now. Please try again.");
                     }
 
                     const existingConfessionCount = Array.isArray(studentConfessions) ? studentConfessions.length : 0;
 
                     if (existingConfessionCount >= MAX_CONFESSIONS_PER_STUDENT) {
-                        return alert(`CONFESSION LIMIT REACHED (${MAX_CONFESSIONS_PER_STUDENT}/${MAX_CONFESSIONS_PER_STUDENT})\n\n${matchedStudent.full_name} has already submitted the maximum ${MAX_CONFESSIONS_PER_STUDENT} confessions.`);
+                        return alert(`DAILY CONFESSION LIMIT REACHED (${MAX_CONFESSIONS_PER_STUDENT}/${MAX_CONFESSIONS_PER_STUDENT})\n\n${matchedStudent.full_name} has already submitted ${MAX_CONFESSIONS_PER_STUDENT} confessions today.`);
                     }
 
                     const now = new Date();
