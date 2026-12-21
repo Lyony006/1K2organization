@@ -1771,6 +1771,44 @@
         let activeExamTimers = {};
         let activeQuestionTimers = {};
         let activeQuizRuntimeState = null;
+        let cachedDevTotals = { students: null, teachers: null, devices: null, loading: false, fetchedAt: 0 };
+
+        async function loadDevAggregateTotals(force = false) {
+            if (!isUserAdmin || cachedDevTotals.loading) return;
+            if (!force && cachedDevTotals.fetchedAt && (Date.now() - cachedDevTotals.fetchedAt) < 15000) return;
+            cachedDevTotals.loading = true;
+            try {
+                if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+                    const [sRes, tRes, dRes] = await Promise.all([
+                        supabaseClient.from('students').select('*', { count: 'exact', head: true }),
+                        supabaseClient.from('teachers').select('*', { count: 'exact', head: true }),
+                        supabaseClient.from('device_bindings').select('*', { count: 'exact', head: true })
+                    ]);
+                    cachedDevTotals.students = (sRes && typeof sRes.count === 'number') ? sRes.count : cachedSectionStudents.length;
+                    cachedDevTotals.teachers = (tRes && typeof tRes.count === 'number') ? tRes.count : cachedTeachers.length;
+                    cachedDevTotals.devices = (dRes && typeof dRes.count === 'number') ? dRes.count : cachedDeviceBindings.length;
+                } else {
+                    cachedDevTotals.students = cachedSectionStudents.length;
+                    cachedDevTotals.teachers = cachedTeachers.length;
+                    cachedDevTotals.devices = cachedDeviceBindings.length;
+                }
+                cachedDevTotals.fetchedAt = Date.now();
+            } catch (e) {
+                cachedDevTotals.students = cachedSectionStudents.length;
+                cachedDevTotals.teachers = cachedTeachers.length;
+                cachedDevTotals.devices = cachedDeviceBindings.length;
+            } finally {
+                cachedDevTotals.loading = false;
+                if (isUserAdmin && !currentExamSession) {
+                    const sEl = document.getElementById('dev-total-students');
+                    const tEl = document.getElementById('dev-total-teachers');
+                    const dEl = document.getElementById('dev-total-devices');
+                    if (sEl) sEl.textContent = cachedDevTotals.students;
+                    if (tEl) tEl.textContent = cachedDevTotals.teachers;
+                    if (dEl) dEl.textContent = cachedDevTotals.devices;
+                }
+            }
+        }
 
         // Short client-side cache to cut repeat egress
         const FEED_CACHE_TTL_MS = 60 * 1000;
@@ -4143,6 +4181,7 @@
 
             return {
                 examTimestamp: Number(exam.timestamp),
+                startedAt: Date.now(),
                 questions: indexedQuestions,
                 currentIndex: 0,
                 answers: {},
@@ -5783,6 +5822,124 @@ The old code will stop working immediately.`)) return;
             }
         }
 
+        // --- SCOREBOARD HELPERS: COLLAPSE, ANALYSIS, COMPLETION TIME ---
+        const scoreboardCollapsedState = {};
+        const scoreboardAnalysisOpenState = {};
+
+        function formatFinishDurationText(sub) {
+            let secs = null;
+            if (sub && typeof sub.duration_seconds === 'number' && !Number.isNaN(sub.duration_seconds)) {
+                secs = Math.max(0, Math.round(sub.duration_seconds));
+            } else if (sub && sub.duration_seconds !== undefined && sub.duration_seconds !== null && String(sub.duration_seconds).trim() !== '') {
+                const parsed = parseInt(sub.duration_seconds, 10);
+                if (!Number.isNaN(parsed)) secs = Math.max(0, parsed);
+            }
+            if (secs === null) return "—";
+            const mins = Math.floor(secs / 60);
+            const remSec = secs % 60;
+            if (mins === 0) return `finished in ${remSec} sec`;
+            return `finished in ${mins} ${mins === 1 ? 'minute' : 'minutes'} and ${remSec} sec`;
+        }
+
+        function toggleScoreboardCollapse(examTimestamp) {
+            const key = String(examTimestamp);
+            const current = scoreboardCollapsedState[key] === true;
+            scoreboardCollapsedState[key] = !current;
+            const bodyEl = document.getElementById(`scoreboard-body-${key}`);
+            const btnEl = document.getElementById(`scoreboard-toggle-btn-${key}`);
+            if (bodyEl) bodyEl.classList.toggle('hidden', scoreboardCollapsedState[key]);
+            if (btnEl) btnEl.innerText = scoreboardCollapsedState[key] ? "▾ Expand" : "▴ Collapse";
+        }
+
+        async function toggleQuizAnalysisPanel(examTimestamp) {
+            const key = String(examTimestamp);
+            const panelEl = document.getElementById(`quiz-analysis-panel-${key}`);
+            if (!panelEl) return;
+
+            if (!panelEl.classList.contains('hidden')) {
+                panelEl.classList.add('hidden');
+                scoreboardAnalysisOpenState[key] = false;
+                return;
+            }
+
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!exam) return;
+
+            if (!Array.isArray(exam.questions) || exam.questions.length === 0) {
+                setLoadingOverlayState(true, "Loading quiz questions for analysis...");
+                try {
+                    await fetchQuizQuestionsIfNeeded(exam);
+                } finally {
+                    setLoadingOverlayState(false);
+                }
+            }
+
+            const subs = exam.submissions || cachedAllSubmissions.filter(s => Number(s.exam_timestamp) === Number(exam.timestamp));
+            const totalStudents = subs.length;
+            const qDefs = Array.isArray(exam.questions) ? exam.questions : [];
+
+            const stats = qDefs.map((q, idx) => ({
+                num: idx + 1,
+                text: q.text || `Question ${idx + 1}`,
+                correctCount: 0,
+                answeredCount: 0
+            }));
+
+            let subsWithDetails = 0;
+            subs.forEach(sub => {
+                const details = Array.isArray(sub.answers_detail) ? sub.answers_detail : [];
+                if (details.length === 0) return;
+                subsWithDetails++;
+                details.forEach((d, dIdx) => {
+                    const targetIdx = (typeof d.qNum === 'number' && d.qNum >= 1 && d.qNum <= stats.length)
+                        ? d.qNum - 1
+                        : dIdx;
+                    if (stats[targetIdx]) {
+                        stats[targetIdx].answeredCount++;
+                        if (d.isCorrect) stats[targetIdx].correctCount++;
+                    }
+                });
+            });
+
+            if (totalStudents === 0) {
+                panelEl.innerHTML = `<div style="font-size:12px; color:#ccc;">No submissions yet to analyze.</div>`;
+            } else if (subsWithDetails === 0) {
+                panelEl.innerHTML = `<div style="font-size:12px; color:#facc15;">Question-level breakdown is unavailable for legacy submissions without answer details.</div>`;
+            } else {
+                const rowsHtml = stats.map(st => {
+                    const pct = totalStudents > 0 ? Math.round((st.correctCount / totalStudents) * 100) : 0;
+                    const barColor = pct >= 75 ? '#a3e635' : (pct >= 50 ? '#facc15' : '#ff6b6b');
+                    return `
+                        <div style="padding:8px 10px; border-bottom:1px solid #2b2b2b; display:flex; flex-direction:column; gap:4px;">
+                            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+                                <span style="font-size:12.5px; color:#fff; flex:1;">
+                                    <strong>${st.num}</strong> ${escapeHtml(st.text)}
+                                </span>
+                                <span style="font-size:12px; font-weight:bold; color:${barColor}; white-space:nowrap;">
+                                    ${st.correctCount} students got this correct (${pct}%)
+                                </span>
+                            </div>
+                            <div style="width:100%; height:6px; background:#222; border-radius:4px; overflow:hidden;">
+                                <div style="width:${pct}%; height:100%; background:${barColor};"></div>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+                panelEl.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <strong style="color:var(--accent); font-size:13px;">📊 Question Accuracy Analysis (${subsWithDetails}/${totalStudents} submissions with details)</strong>
+                        <button onclick="document.getElementById('quiz-analysis-panel-${key}').classList.add('hidden'); scoreboardAnalysisOpenState['${key}']=false;" style="background:#333; color:#fff; border:none; padding:2px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Close</button>
+                    </div>
+                    <div style="background:#111; border:1px solid #333; border-radius:6px;">${rowsHtml}</div>
+                `;
+            }
+
+            panelEl.classList.remove('hidden');
+            scoreboardAnalysisOpenState[key] = true;
+        }
+
+
         function renderAnncExamPortal(feed) {
             let html = `<h3 style="color:var(--accent); border-bottom: 1px solid #333; padding-bottom: 10px; font-family:Serif;">✤ Examination Portal / Экзамен</h3>`;
 
@@ -5790,53 +5947,81 @@ The old code will stop working immediately.`)) return;
             examPosts.sort((a, b) => a.timestamp - b.timestamp);
 
             if (!currentExamSession) {
-                const saved = getSavedStudentIdentity();
-                const recognizedProfile = saved ? saved.profile : null;
-
-                if (recognizedProfile && !isUserAdmin) {
-                    const roleBadge = recognizedProfile.role === 'mayor'
-                        ? '<span class="role-pill role-mayor">Class Mayor</span>'
-                        : (recognizedProfile.role === 'teacher'
-                            ? '<span class="role-pill role-teacher">Teacher</span>'
-                            : (recognizedProfile.role === 'group_leader' ? '<span class="role-pill role-leader">Group Leader</span>' : ''));
-
-                    const isTeacherProfile = recognizedProfile.role === 'teacher';
-
+                if (isUserAdmin) {
+                    const sVal = cachedDevTotals.students !== null ? cachedDevTotals.students : cachedSectionStudents.length;
+                    const tVal = cachedDevTotals.teachers !== null ? cachedDevTotals.teachers : cachedTeachers.length;
+                    const dVal = cachedDevTotals.devices !== null ? cachedDevTotals.devices : cachedDeviceBindings.length;
                     html += `
-                        <div class="exam-gate-container-s">
-                            <h3>♘ Welcome Back, ${escapeHtml(recognizedProfile.nickname || recognizedProfile.last_name)}</h3>
-                            <p style="font-size:12px; color:#ddd; margin-bottom:12px;">
-                                ${recognizedProfile.school_name ? ` ${escapeHtml(recognizedProfile.school_name)}<br>` : ''}
-                                ${!isTeacherProfile ? `Section: <strong>${escapeHtml(getSectionDisplayName(saved.sectionCode))}</strong> ` : ''}${roleBadge}
-                            </p>
-                            <button onclick="loginExamStudent()">${isTeacherProfile ? 'Open My Teacher Quiz & Score Portal' : 'Proceed to Quizzes'}</button>
-                            ${!isTeacherProfile ? `<p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Have a Teacher's Quiz Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>` : ''}
+                        <div class="exam-gate-container-s" style="max-width:540px;">
+                            <h3>⚙ Developer Portal Summary</h3>
+                            <p style="font-size:12px; color:#ddd; margin-bottom:14px;">Aggregate counts only — no personal records exposed.</p>
+                            <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:8px;">
+                                <div style="background:rgba(255,255,255,0.06); border:1px solid var(--border-color); border-radius:8px; padding:12px 8px;">
+                                    <div id="dev-total-students" style="font-size:24px; font-weight:bold; color:var(--accent);">${sVal}</div>
+                                    <div style="font-size:11px; color:#ddd; margin-top:4px;">Students</div>
+                                </div>
+                                <div style="background:rgba(255,255,255,0.06); border:1px solid var(--border-color); border-radius:8px; padding:12px 8px;">
+                                    <div id="dev-total-teachers" style="font-size:24px; font-weight:bold; color:var(--accent);">${tVal}</div>
+                                    <div style="font-size:11px; color:#ddd; margin-top:4px;">Teachers</div>
+                                </div>
+                                <div style="background:rgba(255,255,255,0.06); border:1px solid var(--border-color); border-radius:8px; padding:12px 8px;">
+                                    <div id="dev-total-devices" style="font-size:24px; font-weight:bold; color:var(--accent);">${dVal}</div>
+                                    <div style="font-size:11px; color:#ddd; margin-top:4px;">Bound Devices</div>
+                                </div>
+                            </div>
+                            <p style="font-size:11px; color:#ccc; margin-top:10px; margin-bottom:0;">Use <strong>Test As</strong> on a registered teacher or user to inspect their quizzes.</p>
                         </div>
                     `;
+                    setTimeout(() => loadDevAggregateTotals(false), 0);
                 } else {
-                    html += `
-                        <div class="exam-gate-container-s">
-                            <h3>♘ Student / Teacher Examination Login</h3>
-                            <p style="font-size:12px; color:#ddd; margin-bottom:12px;">Enter your registered Full Name (First Name Last Name, or Last Name, First Name).</p>
-                            <input type="text" id="exam-student-name-input" placeholder="Full Name (e.g. Juan Dela Cruz or Dela Cruz, Juan)">
-                            <button onclick="loginExamStudent()">Proceed to Quizzes</button>
-                            <p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Joining a Teacher's quiz with an Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>
-                        </div>
-                    `;
-                }
+                    const saved = getSavedStudentIdentity();
+                    const recognizedProfile = saved ? saved.profile : null;
 
-                // Officer / Teacher / Group Leader Quick Bar
-                const isTeacher = currentOfficerSession && currentOfficerSession.role === 'teacher';
-                const canCreateQuiz = isUserAdmin || (currentOfficerSession && ['mayor', 'teacher', 'group_leader'].includes(currentOfficerSession.role));
-                const canManageRoster = (isUserAdmin && devRosterUnlocked) || (currentOfficerSession && ['mayor', 'teacher'].includes(currentOfficerSession.role));
-                if (canCreateQuiz || canManageRoster) {
-                    html += `
-                        <div style="max-width:500px; margin:15px auto; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
-                            ${canCreateQuiz ? `<button onclick="openAuthorStudioAsOfficer()" style="background:#1b4332; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">♔ ${isTeacher ? 'My Teacher Quizzes' : 'Quiz Creator Studio'}</button>` : ''}
-                            ${(isTeacher || isUserAdmin) ? `<button onclick="openSpectatorScoreboard()" style="background:#1d4ed8; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">♖ ${isTeacher ? 'My Quiz Scores' : 'Section-Separated Scores'}</button>` : ''}
-                            ${canManageRoster ? `<button onclick="openManageSectionRosterFromQuiz()" style="background:#7A4E2D; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">Manage Section Roster</button>` : ''}
-                        </div>
-                    `;
+                    if (recognizedProfile) {
+                        const roleBadge = recognizedProfile.role === 'mayor'
+                            ? '<span class="role-pill role-mayor">Class Mayor</span>'
+                            : (recognizedProfile.role === 'teacher'
+                                ? '<span class="role-pill role-teacher">Teacher</span>'
+                                : (recognizedProfile.role === 'group_leader' ? '<span class="role-pill role-leader">Group Leader</span>' : ''));
+
+                        const isTeacherProfile = recognizedProfile.role === 'teacher';
+
+                        html += `
+                            <div class="exam-gate-container-s">
+                                <h3>♘ Welcome Back, ${escapeHtml(recognizedProfile.nickname || recognizedProfile.last_name)}</h3>
+                                <p style="font-size:12px; color:#ddd; margin-bottom:12px;">
+                                    ${recognizedProfile.school_name ? ` ${escapeHtml(recognizedProfile.school_name)}<br>` : ''}
+                                    ${!isTeacherProfile ? `Section: <strong>${escapeHtml(getSectionDisplayName(saved.sectionCode))}</strong> ` : ''}${roleBadge}
+                                </p>
+                                ${!isTeacherProfile ? `<button onclick="loginExamStudent()">Proceed to Quizzes</button>` : ''}
+                                ${!isTeacherProfile ? `<p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Have a Teacher's Quiz Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>` : ''}
+                            </div>
+                        `;
+                    } else {
+                        html += `
+                            <div class="exam-gate-container-s">
+                                <h3>♘ Student / Teacher Examination Login</h3>
+                                <p style="font-size:12px; color:#ddd; margin-bottom:12px;">Enter your registered Full Name (First Name Last Name, or Last Name, First Name).</p>
+                                <input type="text" id="exam-student-name-input" placeholder="Full Name (e.g. Juan Dela Cruz or Dela Cruz, Juan)">
+                                <button onclick="loginExamStudent()">Proceed to Quizzes</button>
+                                <p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Joining a Teacher's quiz with an Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>
+                            </div>
+                        `;
+                    }
+
+                    // Officer / Teacher / Group Leader Quick Bar (no Manage Section Roster for teachers; no buttons for dev)
+                    const isTeacher = currentOfficerSession && currentOfficerSession.role === 'teacher';
+                    const canCreateQuiz = currentOfficerSession && ['mayor', 'teacher', 'group_leader'].includes(currentOfficerSession.role);
+                    const canManageRoster = currentOfficerSession && currentOfficerSession.role === 'mayor';
+                    if (canCreateQuiz || canManageRoster) {
+                        html += `
+                            <div style="max-width:500px; margin:15px auto; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+                                ${canCreateQuiz ? `<button onclick="openAuthorStudioAsOfficer()" style="background:#1b4332; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">♔ ${isTeacher ? 'My Teacher Quizzes' : 'Quiz Creator Studio'}</button>` : ''}
+                                ${isTeacher ? `<button onclick="openSpectatorScoreboard()" style="background:#1d4ed8; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">♖ My Quiz Scores</button>` : ''}
+                                ${canManageRoster ? `<button onclick="openManageSectionRosterFromQuiz()" style="background:#7A4E2D; color:#fff; border:1px solid var(--border-color); padding:9px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">Manage Section Roster</button>` : ''}
+                            </div>
+                        `;
+                    }
                 }
 
             } else if (currentExamSession.role === 'student') {
@@ -6074,7 +6259,7 @@ The old code will stop working immediately.`)) return;
                 `;
 
                 const visibleExams = examPosts.filter(ex => {
-                    if (isUserAdmin && !currentExamSession.officer) return true;
+                    if (isUserAdmin && !currentExamSession.officer) return false;
                     if (isTeacher) {
                         return doesExamBelongToTeacher(ex, officer);
                     }
@@ -6082,7 +6267,7 @@ The old code will stop working immediately.`)) return;
                 });
 
                 if (visibleExams.length === 0) {
-                    html += `<div style="color:#aaa;">No quizzes created yet.</div>`;
+                    html += `<div style="color:#aaa;">${(isUserAdmin && !currentExamSession.officer) ? 'Use Test As on a registered teacher/user to inspect their quizzes.' : 'No quizzes created yet.'}</div>`;
                 } else {
                     visibleExams.forEach(exam => {
                         const isLive = exam.is_live !== false;
@@ -6144,6 +6329,7 @@ The old code will stop working immediately.`)) return;
                     });
                 }
                 html += `</div>`;
+
             } else if (currentExamSession.role === 'spectator') {
                 const activeTeacherProfile = (!isUserAdmin)
                     ? (currentExamSession.officer?.role === 'teacher' ? currentExamSession.officer : getActiveTeacherProfile())
@@ -6153,7 +6339,7 @@ The old code will stop working immediately.`)) return;
 
                 const viewerSectionCode = currentExamSession.officer?.section_code || currentOfficerSession?.section_code || getSavedStudentIdentity()?.sectionCode || '';
                 const scoreboardExams = isUserAdmin
-                    ? examPosts
+                    ? []
                     : (isTeacherViewer
                         ? examPosts.filter(ex => doesExamBelongToTeacher(ex, activeTeacherProfile))
                         : examPosts.filter(ex => !isTeacherGatedQuiz(ex) && viewerSectionCode && ex.section_code === viewerSectionCode));
@@ -6161,12 +6347,11 @@ The old code will stop working immediately.`)) return;
                 html += `
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:15px;">
                         <button onclick="currentExamSession=null; renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to Portals</button>
-                        ${isTeacherViewer ? `<button onclick="openAuthorStudioAsOfficer()" style="background:#1b4332; color:#fff; border:none; padding:6px 14px; border-radius:4px; font-weight:bold; cursor:pointer;">♔ My Quizzes (${escapeHtml(activeTeacherProfile.full_name)})</button>` : ''}
                     </div>
                 `;
                 
                 if (scoreboardExams.length === 0) {
-                    html += `<div style="color:var(--accent);">${isTeacherViewer ? `No quizzes created by <strong>${escapeHtml(activeTeacherProfile.full_name)}</strong> yet, so no quiz scores are displayed here.` : 'No examinations available to view scores.'}</div>`;
+                    html += `<div style="color:var(--accent);">${isUserAdmin ? 'Use Test As on a registered teacher/user to inspect their quiz scores.' : (isTeacherViewer ? `No quizzes created by <strong>${escapeHtml(activeTeacherProfile.full_name)}</strong> yet, so no quiz scores are displayed here.` : 'No examinations available to view scores.')}</div>`;
                 } else {
                     scoreboardExams.forEach(exam => {
                         const meta = parseExamMetadata(exam);
@@ -6192,8 +6377,14 @@ The old code will stop working immediately.`)) return;
                                             | Total Submissions: <strong>${subs.length}</strong>
                                         </span>
                                     </div>
-                                    ${subs.length > 0 ? `<button onclick="downloadQuizPDF(${exam.timestamp})" style="background:#2a9d8f; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Download Combined PDF</button>` : ''}
+                                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                        ${subs.length > 0 ? `<button onclick="downloadQuizPDF(${exam.timestamp})" style="background:#2a9d8f; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Download Combined PDF</button>` : ''}
+                                        <button id="scoreboard-toggle-btn-${exam.timestamp}" onclick="toggleScoreboardCollapse(${exam.timestamp})" style="background:#334155; color:#fff; border:1px solid var(--border-color); padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${scoreboardCollapsedState[String(exam.timestamp)] ? '▾ Expand' : '▴ Collapse'}</button>
+                                        <button onclick="toggleQuizAnalysisPanel(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Analysis</button>
+                                    </div>
                                 </div>
+                                <div id="quiz-analysis-panel-${exam.timestamp}" class="hidden" style="background:#141414; border:1px solid var(--border-color); border-radius:8px; padding:12px; margin-top:10px; color:#fff;"></div>
+                                <div id="scoreboard-body-${exam.timestamp}" class="${scoreboardCollapsedState[String(exam.timestamp)] ? 'hidden' : ''}">
                         `;
 
                         if (subs.length === 0) {
@@ -6281,7 +6472,7 @@ The old code will stop working immediately.`)) return;
                                                     <th style="padding:8px;">Name</th>
                                                     <th style="padding:8px;">Score</th>
                                                     <th style="padding:8px;">Strikes</th>
-                                                    <th style="padding:8px;">Record</th>
+                                                    <th style="padding:8px;">Time Taken</th>
                                                     ${canDeleteScores ? `<th style="padding:8px;">Action</th>` : ''}
                                                 </tr>
                                                 ${secSubs.map(sub => {
@@ -6295,9 +6486,7 @@ The old code will stop working immediately.`)) return;
                                                         </td>
                                                         <td style="padding:8px; font-weight:bold; color:#a3e635;">${escapeHtml(sub.score)}</td>
                                                         <td style="padding:8px; color:${sub.strikes > 0 ? '#ff6b6b' : '#fff'};">${sub.strikes || 0}</td>
-                                                        <td style="padding:8px;">
-                                                            <button onclick="viewSubmissionBreakdownModal(${exam.timestamp}, '${escapeHtml(String(sub.id))}')" style="background:#1d4ed8; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">View Parts</button>
-                                                        </td>
+                                                        <td style="padding:8px; color:#ddd; font-size:12px;">${escapeHtml(formatFinishDurationText(sub))}</td>
                                                         ${canDeleteScores ? `
                                                             <td style="padding:8px;">
                                                                 <button data-subid="${sub.id}" data-name="${escapeHtml(sub.student_name)}" onclick="deleteStudentScore(${sub.id}, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Reset</button>
@@ -6311,7 +6500,7 @@ The old code will stop working immediately.`)) return;
                                 `;
                             });
                         }
-                        html += `</div>`;
+                        html += `</div></div>`;
                     });
                 }
             }
@@ -6551,6 +6740,11 @@ The old code will stop working immediately.`)) return;
             let scoreStr = `${correctCount} / ${totalQuestions}`;
             const isPerfectScore = (totalQuestions > 0 && correctCount === totalQuestions);
 
+            const startedAtMs = (activeQuizRuntimeState && Number(activeQuizRuntimeState.startedAt))
+                ? Number(activeQuizRuntimeState.startedAt)
+                : Date.now();
+            const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAtMs) / 1000));
+
             const submissionData = {
                 timestamp: Date.now(),
                 exam_timestamp: Number(examTimestamp),
@@ -6561,6 +6755,7 @@ The old code will stop working immediately.`)) return;
                 correct: correctCount,
                 wrong: wrongCount,
                 strikes: examStrikes,
+                duration_seconds: elapsedSeconds,
                 answers_detail: answersDetail
             };
 
