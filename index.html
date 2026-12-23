@@ -6026,6 +6026,20 @@ The old code will stop working immediately.`)) return;
             if (btnEl) btnEl.innerText = scoreboardCollapsedState[key] ? "▾ Expand" : "▴ Collapse";
         }
 
+        function parseAnswersDetail(sub) {
+            const raw = (sub && (sub.answers_detail ?? sub.answer_detail)) ?? [];
+            if (Array.isArray(raw)) return raw;
+            if (typeof raw === 'string' && raw.trim()) {
+                try {
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? parsed : [];
+                } catch (_) {
+                    return [];
+                }
+            }
+            return [];
+        }
+
         async function toggleQuizAnalysisPanel(examTimestamp) {
             const key = String(examTimestamp);
             const panelEl = document.getElementById(`quiz-analysis-panel-${key}`);
@@ -6063,7 +6077,7 @@ The old code will stop working immediately.`)) return;
 
             let subsWithDetails = 0;
             subs.forEach(sub => {
-                const details = Array.isArray(sub.answers_detail) ? sub.answers_detail : [];
+                const details = parseAnswersDetail(sub);
                 if (details.length === 0) return;
                 subsWithDetails++;
                 details.forEach((d, dIdx) => {
@@ -6722,7 +6736,8 @@ The old code will stop working immediately.`)) return;
                                                         <td style="padding:8px; color:${sub.strikes > 0 ? '#ff6b6b' : '#fff'};">${sub.strikes || 0}</td>
                                                         <td style="padding:8px; color:#ddd; font-size:12px;">${escapeHtml(formatFinishDurationText(sub))}</td>
                                                         ${canDeleteScores ? `
-                                                            <td style="padding:8px;">
+                                                            <td style="padding:8px; white-space:nowrap;">
+                                                                ${parseAnswersDetail(sub).length > 0 ? `<button onclick="viewSubmissionBreakdownModal(${exam.timestamp}, '${escapeHtml(String(sub.id))}')" style="background:#1d4ed8; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer; margin-right:4px;">Details</button>` : ''}
                                                                 <button data-subid="${sub.id}" data-name="${escapeHtml(sub.student_name)}" onclick="deleteStudentScore(${sub.id}, this.dataset.name)" style="background:#9b2226; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Reset</button>
                                                             </td>
                                                         ` : ''}
@@ -7110,7 +7125,7 @@ The old code will stop working immediately.`)) return;
                 correctCount: sub.correct || 0,
                 totalQuestions: (sub.correct || 0) + (sub.wrong || 0),
                 strikes: sub.strikes || 0,
-                answersDetail: sub.answers_detail || []
+                answersDetail: parseAnswersDetail(sub)
             });
         }
 
