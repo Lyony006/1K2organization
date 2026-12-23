@@ -548,6 +548,24 @@
             }
         }
 
+        .dev-msg-float {
+            position: fixed;
+            bottom: 85px;
+            right: 25px;
+            max-width: 280px;
+            background: #141414;
+            color: var(--accent);
+            border: 2px solid var(--border-color);
+            border-radius: 12px;
+            padding: 10px 14px;
+            font-size: 12px;
+            line-height: 1.45;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.65);
+            z-index: 1001;
+            cursor: pointer;
+        }
+        .dev-msg-float strong { color: #a3e635; }
+
         .chat-fab {
             position: fixed;
             bottom: 25px;
@@ -1234,7 +1252,7 @@
                     </div>
 
                     <div id="confession-post-fields" class="hidden">
-                        <textarea id="confession-text" rows="3" placeholder="Type your anonymous confession here (Max 35 words, up to 4 confessions per day)..."></textarea>
+                        <textarea id="confession-text" rows="3" placeholder="Type your anonymous confession here (Max 35 words, up to 2 confessions per day)..."></textarea>
                         <div id="word-count-display" style="font-size:11px; color:#aaa; margin-bottom: 8px;">Words: 0 / 35</div>
                     </div>
 
@@ -1247,6 +1265,8 @@
         </div>
 
         <button class="logout-link" onclick="logout()">EXIT</button>
+
+        <div id="dev-msg-floating-banner" class="dev-msg-float hidden" onclick="openChatForDevMessage()"></div>
 
         <div class="chat-fab" onclick="toggleChatWindow()" title="Chat with Vanya">❉</div>
 
@@ -1728,7 +1748,7 @@
         const DEV_SCHOOLS_REGISTRY_CODE = "dev schools";
         const DEV_TEACHERS_REGISTRY_CODE = "dev teachers";
         const DEV_ROSTER_COMMAND_CODE = "dev roster";
-        const MAX_CONFESSIONS_PER_STUDENT = 4;
+        const MAX_CONFESSIONS_PER_STUDENT = 2;
         const MAX_DEVICES_PER_STUDENT = 4;
         const DEV_CONFESSIONS_COMMAND_CODE = "dev confessions";
         const MAX_CONFESSION_WORDS = 35;
@@ -3518,6 +3538,7 @@
 
                 document.getElementById('login-screen').classList.add('hidden');
                 document.getElementById('dashboard-screen').classList.remove('hidden');
+                checkPendingDeveloperMessages();
             }, {
                 btn,
                 busyLabel: "Entering...",
@@ -5898,6 +5919,103 @@ The old code will stop working immediately.`)) return;
             return `finished in ${mins} ${mins === 1 ? 'minute' : 'minutes'} and ${remSec} sec`;
         }
 
+        // --- DEVELOPER DIRECT MESSAGING (STORED IN `posts` WITH type='dev_dm') ---
+        let pendingDeveloperMessages = [];
+
+        function hideDevMsgFloatingBanner() {
+            const el = document.getElementById('dev-msg-floating-banner');
+            if (el) el.classList.add('hidden');
+        }
+
+        function openChatForDevMessage() {
+            const popup = document.getElementById('chat-popup');
+            if (popup && popup.classList.contains('hidden')) {
+                popup.classList.remove('hidden');
+            }
+            const input = document.getElementById('chat-user-input');
+            if (input) input.focus();
+        }
+
+        async function checkPendingDeveloperMessages() {
+            if (isUserAdmin) {
+                pendingDeveloperMessages = [];
+                hideDevMsgFloatingBanner();
+                return;
+            }
+            const saved = getSavedStudentIdentity();
+            if (!saved || !saved.studentId) {
+                pendingDeveloperMessages = [];
+                hideDevMsgFloatingBanner();
+                return;
+            }
+            try {
+                const { data, error } = await supabaseClient
+                    .from('posts')
+                    .select('id, timestamp, title, text, author_name, section_code, group_label, time')
+                    .eq('type', 'dev_dm')
+                    .eq('section_code', String(saved.studentId))
+                    .neq('group_label', 'READ')
+                    .order('timestamp', { ascending: true });
+                if (!error && Array.isArray(data) && data.length > 0) {
+                    pendingDeveloperMessages = data;
+                    const lastName = (saved.profile && saved.profile.last_name)
+                        ? saved.profile.last_name
+                        : (saved.profile && saved.profile.full_name ? saved.profile.full_name.split(',')[0].trim() : 'Student');
+                    const banner = document.getElementById('dev-msg-floating-banner');
+                    if (banner) {
+                        banner.innerHTML = `The developer has a message to you <strong>${escapeHtml(lastName)}</strong>. Type <strong>Yes</strong> to access it`;
+                        banner.classList.remove('hidden');
+                    }
+                } else {
+                    pendingDeveloperMessages = [];
+                    hideDevMsgFloatingBanner();
+                }
+            } catch (e) {
+                console.warn('Dev message check failed:', e);
+            }
+        }
+
+        async function devSendMessageToUser() {
+            if (!isUserAdmin) {
+                alert('Unauthorized: Only the Developer can send direct messages.');
+                return;
+            }
+            const targetId = await showCustomPromptDialog({
+                title: 'Send Message to User',
+                message: 'Enter the recipient Student ID or Teacher ID:',
+                placeholder: 'e.g. 1399901'
+            });
+            if (!targetId) return;
+
+            const msgText = await showCustomPromptDialog({
+                title: 'Compose Developer Message',
+                message: `Enter the message to send to ID "${targetId}":`,
+                placeholder: 'Type your message here...'
+            });
+            if (!msgText) return;
+
+            await runGuardedAsyncAction('dev_send_dm_' + targetId, async () => {
+                const now = new Date();
+                const { error } = await supabaseClient.from('posts').insert([{
+                    category: 'DEV_DM',
+                    type: 'dev_dm',
+                    author: 'ADMIN',
+                    author_name: 'Developer',
+                    section_code: String(targetId).trim(),
+                    group_label: 'UNREAD',
+                    title: 'Developer Direct Message',
+                    text: msgText,
+                    timestamp: now.getTime(),
+                    time: `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')} / ${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear()}`
+                }]);
+                if (error) {
+                    alert('Failed to send message: ' + error.message);
+                    return;
+                }
+                alert(`Message sent to user ID "${targetId}". They will see a floating prompt in Vanya Chatbot.`);
+            }, { overlayMessage: 'Sending developer message...' });
+        }
+
         function toggleScoreboardCollapse(examTimestamp) {
             const key = String(examTimestamp);
             const current = scoreboardCollapsedState[key] === true;
@@ -5939,6 +6057,7 @@ The old code will stop working immediately.`)) return;
                 num: idx + 1,
                 text: q.text || `Question ${idx + 1}`,
                 correctCount: 0,
+                wrongCount: 0,
                 answeredCount: 0
             }));
 
@@ -5954,6 +6073,7 @@ The old code will stop working immediately.`)) return;
                     if (stats[targetIdx]) {
                         stats[targetIdx].answeredCount++;
                         if (d.isCorrect) stats[targetIdx].correctCount++;
+                        else stats[targetIdx].wrongCount++;
                     }
                 });
             });
@@ -6015,20 +6135,23 @@ The old code will stop working immediately.`)) return;
                 `;
             } else {
                 const rowsHtml = stats.map(st => {
-                    const pct = totalStudents > 0 ? Math.round((st.correctCount / totalStudents) * 100) : 0;
-                    const barColor = pct >= 75 ? '#a3e635' : (pct >= 50 ? '#facc15' : '#ff6b6b');
+                    const denom = st.answeredCount > 0 ? st.answeredCount : totalStudents;
+                    const correctPct = denom > 0 ? Math.round((st.correctCount / denom) * 100) : 0;
+                    const wrongPct = denom > 0 ? Math.round((st.wrongCount / denom) * 100) : 0;
                     return `
-                        <div style="padding:8px 10px; border-bottom:1px solid #2b2b2b; display:flex; flex-direction:column; gap:4px;">
+                        <div style="padding:8px 10px; border-bottom:1px solid #2b2b2b; display:flex; flex-direction:column; gap:5px;">
                             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
                                 <span style="font-size:12.5px; color:#fff; flex:1;">
-                                    <strong>${st.num}</strong> ${escapeHtml(st.text)}
+                                    <strong>Q${st.num}.</strong> ${escapeHtml(st.text)}
                                 </span>
-                                <span style="font-size:12px; font-weight:bold; color:${barColor}; white-space:nowrap;">
-                                    ${st.correctCount} students got this correct (${pct}%)
+                                <span style="font-size:11.5px; font-weight:bold; white-space:nowrap; display:flex; gap:8px;">
+                                    <span style="color:#a3e635;">✓ ${st.correctCount} right (${correctPct}%)</span>
+                                    <span style="color:#ff6b6b;">✕ ${st.wrongCount} wrong (${wrongPct}%)</span>
                                 </span>
                             </div>
-                            <div style="width:100%; height:6px; background:#222; border-radius:4px; overflow:hidden;">
-                                <div style="width:${pct}%; height:100%; background:${barColor};"></div>
+                            <div style="width:100%; height:7px; background:#222; border-radius:4px; overflow:hidden; display:flex;">
+                                <div style="width:${correctPct}%; height:100%; background:#a3e635;"></div>
+                                <div style="width:${wrongPct}%; height:100%; background:#ff6b6b;"></div>
                             </div>
                         </div>
                     `;
@@ -6076,6 +6199,9 @@ The old code will stop working immediately.`)) return;
                                     <div id="dev-total-devices" style="font-size:24px; font-weight:bold; color:var(--accent);">${dVal}</div>
                                     <div style="font-size:11px; color:#ddd; margin-top:4px;">Bound Devices</div>
                                 </div>
+                            </div>
+                            <div style="margin-top:12px;">
+                                <button onclick="devSendMessageToUser()" style="background:#1d4ed8; color:#fff; border:1px solid var(--border-color); padding:8px 16px; border-radius:20px; font-weight:bold; cursor:pointer; font-size:12px;">✉ Send Message to User</button>
                             </div>
                             <p style="font-size:11px; color:#ccc; margin-top:10px; margin-bottom:0;">Use <strong>Test As</strong> on a registered teacher or user to inspect their quizzes.</p>
                         </div>
@@ -6905,8 +7031,13 @@ The old code will stop working immediately.`)) return;
                 cachedMySubmissions.push(submissionData);
             }
 
+            const wasTeacherQuiz = isTeacherGatedQuiz(exam);
             currentExamSession.selectedQuizTimestamp = null;
             activeQuizRuntimeState = null;
+            if (wasTeacherQuiz) {
+                currentExamSession.providedAccessCode = '';
+                unlockedChatbotQuizPins.clear();
+            }
             await fetchDataFromCloud(true);
 
             if (isPerfectScore) {
@@ -8026,6 +8157,25 @@ Your classmates and quizzes will remain intact, and your role will be changed to
             inputElem.value = "";
 
             const lower = rawText.toLowerCase();
+
+            // 0a. Check if user is accessing a pending developer message
+            if (lower === 'yes' && pendingDeveloperMessages.length > 0) {
+                const msgsToShow = [...pendingDeveloperMessages];
+                pendingDeveloperMessages = [];
+                hideDevMsgFloatingBanner();
+                for (const dm of msgsToShow) {
+                    const body = dm.text || '';
+                    const sender = dm.author_name || 'Developer';
+                    appendChatMessage(`📩 <strong>Message from ${escapeHtml(sender)}:</strong><br>${escapeHtml(body)}`, false);
+                    try {
+                        await supabaseClient
+                            .from('posts')
+                            .update({ group_label: 'READ' })
+                            .eq('timestamp', dm.timestamp);
+                    } catch (_) {}
+                }
+                return;
+            }
 
             // 0. Check if user typed a Teacher's Quiz Access Code
             const handledByQuizCode = await enterQuizViaChatbotAccessCode(rawText);
