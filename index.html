@@ -2169,6 +2169,11 @@
 
         async function fetchStudentsForScope(sectionCode = null) {
             await fetchTeachersList();
+            const rosterCacheKey = 'roster_' + (sectionCode || 'ALL');
+            const cachedRoster = readDeltaCache(rosterCacheKey);
+            if (cachedRoster && cachedSectionStudents.length === 0) {
+                cachedSectionStudents = cachedRoster.items;
+            }
             try {
                 let query = supabaseClient
                     .from('students')
@@ -2182,6 +2187,7 @@
                 const { data, error } = await query;
                 if (!error && Array.isArray(data) && data.length > 0) {
                     cachedSectionStudents = data;
+                    writeDeltaCache(rosterCacheKey, data);
                     return cachedSectionStudents;
                 }
             } catch (e) {
@@ -3647,16 +3653,60 @@
                     ? 'id, category, type, author, author_name, title, creator_name, randomize, duration_seconds, blocked_students, is_live, questions, text, timestamp, time, section_code, group_label'
                     : 'id, category, type, author, author_name, title, creator_name, randomize, duration_seconds, blocked_students, is_live, text, timestamp, time, section_code, group_label';
 
-                const { data: postsData, error: postsError } = await supabaseClient
-                    .from('posts')
-                    .select(selectCols)
-                    .not('type', 'in', '("visit_log","daily_attendance","registered_school")')
-                    .order('timestamp', { ascending: false })
-                    .limit(150);
+                const localPostCache = readDeltaCache('posts_feed');
+                if (localPostCache && cachedPosts.length === 0 && !isUserAdmin) {
+                    cachedPosts = localPostCache.items;
+                    renderFeed();
+                }
+
+                let postsData = null;
+                let postsError = null;
+                if (localPostCache && localPostCache.items.length > 0 && !forceRefresh) {
+                    // Delta sync: fetch manifest of active timestamps to prune deleted posts, plus fetch only newer rows
+                    const { data: manifestData, error: manifestErr } = await supabaseClient
+                        .from('posts')
+                        .select('timestamp')
+                        .not('type', 'in', '("visit_log","daily_attendance","registered_school")')
+                        .order('timestamp', { ascending: false })
+                        .limit(150);
+                    if (!manifestErr && Array.isArray(manifestData)) {
+                        const liveTsSet = new Set(manifestData.map(r => Number(r.timestamp)));
+                        const prunedLocal = localPostCache.items.filter(p => liveTsSet.has(Number(p.timestamp)));
+                        const localTsSet = new Set(prunedLocal.map(p => Number(p.timestamp)));
+                        const missingTs = manifestData.map(r => Number(r.timestamp)).filter(ts => !localTsSet.has(ts));
+                        if (missingTs.length > 0) {
+                            const { data: newRows, error: newErr } = await supabaseClient
+                                .from('posts')
+                                .select(selectCols)
+                                .in('timestamp', missingTs);
+                            if (!newErr && Array.isArray(newRows)) {
+                                postsData = [...newRows, ...prunedLocal].sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
+                            } else {
+                                postsError = newErr;
+                            }
+                        } else {
+                            postsData = prunedLocal;
+                        }
+                    } else {
+                        postsError = manifestErr;
+                    }
+                }
+
+                if (!postsData && !postsError) {
+                    const res = await supabaseClient
+                        .from('posts')
+                        .select(selectCols)
+                        .not('type', 'in', '("visit_log","daily_attendance","registered_school")')
+                        .order('timestamp', { ascending: false })
+                        .limit(150);
+                    postsData = res.data;
+                    postsError = res.error;
+                }
 
                 if (postsError) throw postsError;
 
                 cachedPosts = postsData || [];
+                writeDeltaCache('posts_feed', cachedPosts);
 
                 const saved = getSavedStudentIdentity();
                 if (saved && saved.studentId && !isUserAdmin) {
@@ -5709,6 +5759,13 @@ The old code will stop working immediately.`)) return;
             let html = `
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
                     <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        ${effectiveFilter !== 'ALL' && (isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'mayor')) ? `
+                            <button onclick="transferSectionLeadership('${escapeHtml(effectiveFilter)}')" style="background:#1d4ed8; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">⇄ Transfer Leadership</button>
+                            ${!isUserAdmin ? `<button onclick="abandonOrDeleteSectionAsMayor('${escapeHtml(effectiveFilter)}', 'abandon')" style="background:#b45309; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Abandon Section</button>` : ''}
+                            ${isUserAdmin ? `<button onclick="abandonOrDeleteSectionAsMayor('${escapeHtml(effectiveFilter)}', 'delete')" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete Section</button>` : ''}
+                        ` : ''}
+                    </div>
                 </div>
                 <h3 style="color:var(--accent); border-bottom: 1px solid #333; padding-bottom: 10px; font-family:Serif;">
                     ✤ Section Roster & Officer Management (${escapeHtml(effectiveFilter === 'ALL' ? 'All Sections' : effectiveFilter)})
@@ -5904,7 +5961,58 @@ The old code will stop working immediately.`)) return;
             if (totalStudents === 0) {
                 panelEl.innerHTML = `<div style="font-size:12px; color:#ccc;">No submissions yet to analyze.</div>`;
             } else if (subsWithDetails === 0) {
-                panelEl.innerHTML = `<div style="font-size:12px; color:#facc15;">Question-level breakdown is unavailable for legacy submissions without answer details.</div>`;
+                const getNumericCorrect = (s) => {
+                    if (typeof s.correct === 'number') return s.correct;
+                    const m = String(s.score || '').match(/^(\d+)/);
+                    return m ? parseInt(m[1], 10) : 0;
+                };
+                const getNumericTotal = (s) => {
+                    const m = String(s.score || '').match(/\/\s*(\d+)/);
+                    if (m) return parseInt(m[1], 10);
+                    return qDefs.length || ((s.correct || 0) + (s.wrong || 0)) || 0;
+                };
+                const scores = subs.map(s => getNumericCorrect(s));
+                const totals = subs.map(s => getNumericTotal(s));
+                const maxScore = Math.max(...scores);
+                const minScore = Math.min(...scores);
+                const avgScore = (scores.reduce((a, b) => a + b, 0) / totalStudents).toFixed(1);
+                const refTotal = Math.max(...totals, qDefs.length, 1);
+                const avgPct = Math.round((parseFloat(avgScore) / refTotal) * 100);
+                const totalStrikes = subs.reduce((a, s) => a + (Number(s.strikes) || 0), 0);
+                const avgStrikes = (totalStrikes / totalStudents).toFixed(1);
+                const passedCount = subs.filter((s, idx) => {
+                    const t = totals[idx] || refTotal;
+                    return t > 0 && (scores[idx] / t) >= 0.6;
+                }).length;
+                panelEl.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <strong style="color:var(--accent); font-size:13px;">📊 Quiz Summary Analysis (${totalStudents} submission${totalStudents === 1 ? '' : 's'})</strong>
+                        <button onclick="document.getElementById('quiz-analysis-panel-${key}').classList.add('hidden'); scoreboardAnalysisOpenState['${key}']=false;" style="background:#333; color:#fff; border:none; padding:2px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Close</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-bottom:8px;">
+                        <div style="background:#111; border:1px solid #333; border-radius:6px; padding:8px; text-align:center;">
+                            <div style="font-size:16px; font-weight:bold; color:#a3e635;">${avgScore} / ${refTotal}</div>
+                            <div style="font-size:10px; color:#aaa;">Average Score (${avgPct}%)</div>
+                        </div>
+                        <div style="background:#111; border:1px solid #333; border-radius:6px; padding:8px; text-align:center;">
+                            <div style="font-size:16px; font-weight:bold; color:#facc15;">${maxScore} / ${refTotal}</div>
+                            <div style="font-size:10px; color:#aaa;">Highest Score</div>
+                        </div>
+                        <div style="background:#111; border:1px solid #333; border-radius:6px; padding:8px; text-align:center;">
+                            <div style="font-size:16px; font-weight:bold; color:#ff6b6b;">${minScore} / ${refTotal}</div>
+                            <div style="font-size:10px; color:#aaa;">Lowest Score</div>
+                        </div>
+                        <div style="background:#111; border:1px solid #333; border-radius:6px; padding:8px; text-align:center;">
+                            <div style="font-size:16px; font-weight:bold; color:#38bdf8;">${passedCount} / ${totalStudents}</div>
+                            <div style="font-size:10px; color:#aaa;">Passed (&ge;60%)</div>
+                        </div>
+                        <div style="background:#111; border:1px solid #333; border-radius:6px; padding:8px; text-align:center;">
+                            <div style="font-size:16px; font-weight:bold; color:${Number(avgStrikes) > 0 ? '#ff6b6b' : '#a3e635'};">${avgStrikes}</div>
+                            <div style="font-size:10px; color:#aaa;">Avg. Strikes</div>
+                        </div>
+                    </div>
+                    <div style="font-size:11px; color:#facc15;">Per-question breakdown is unavailable for these legacy submissions (no answer_detail stored). Newer submissions will automatically display per-question accuracy bars.</div>
+                `;
             } else {
                 const rowsHtml = stats.map(st => {
                     const pct = totalStudents > 0 ? Math.round((st.correctCount / totalStudents) * 100) : 0;
@@ -7146,6 +7254,244 @@ The old code will stop working immediately.`)) return;
             }
         }
 
+
+        // --- LOCALSTORAGE DELTA-SYNC CACHING HELPERS ---
+        const DELTA_CACHE_PREFIX = '1k2_delta_cache_v1_';
+
+        function readDeltaCache(scopeKey) {
+            try {
+                const raw = localStorage.getItem(DELTA_CACHE_PREFIX + scopeKey);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (parsed && Array.isArray(parsed.items)) return parsed;
+            } catch (e) {
+                console.warn('Delta cache read failed for', scopeKey, e);
+            }
+            return null;
+        }
+
+        function writeDeltaCache(scopeKey, items, updatedAt = Date.now()) {
+            try {
+                localStorage.setItem(DELTA_CACHE_PREFIX + scopeKey, JSON.stringify({
+                    updatedAt,
+                    items: Array.isArray(items) ? items : []
+                }));
+            } catch (e) {
+                console.warn('Delta cache write failed (storage quota?):', e);
+            }
+        }
+
+        function clearDeltaCache(scopeKey) {
+            try {
+                localStorage.removeItem(DELTA_CACHE_PREFIX + scopeKey);
+            } catch (_) {}
+        }
+
+        async function deleteAllConfessions() {
+            if (!isUserAdmin) {
+                alert("Unauthorized: Only the Developer can delete all confessions.");
+                return;
+            }
+            const confCount = cachedPosts.filter(p => p.category === 'CONFESSIONS' && p.type !== 'exam_quiz').length;
+            const confirmed = await showCustomConfirmDialog({
+                title: "Delete All Confessions",
+                message: `Are you sure you want to permanently delete ALL confessions (${confCount} currently loaded)? This action cannot be undone.`,
+                confirmText: "Delete All Confessions"
+            });
+            if (!confirmed) return;
+
+            const typed = await showCustomPromptDialog({
+                title: "Final Confirmation",
+                message: "Type DELETE to confirm wiping every confession from the database:",
+                placeholder: "Type DELETE"
+            });
+            if (typed !== 'DELETE') {
+                alert("Cancelled: Confirmation text did not match DELETE.");
+                return;
+            }
+
+            await runGuardedAsyncAction('delete_all_confessions', async () => {
+                const { error } = await supabaseClient
+                    .from('posts')
+                    .delete()
+                    .eq('category', 'CONFESSIONS')
+                    .eq('type', 'post');
+
+                if (error) {
+                    alert("Failed to delete all confessions: " + error.message);
+                    return;
+                }
+                cachedPosts = cachedPosts.filter(p => p.category !== 'CONFESSIONS' || p.type === 'exam_quiz');
+                clearDeltaCache('posts_feed');
+                writeDeltaCache('posts_feed', cachedPosts);
+                alert("All confessions have been permanently deleted.");
+                renderFeed();
+            }, { overlayMessage: "Deleting all confessions..." });
+        }
+
+        async function abandonOrDeleteSectionAsMayor(sectionCode, mode = 'abandon') {
+            const isMayor = currentOfficerSession && currentOfficerSession.role === 'mayor';
+            if (!isUserAdmin && !isMayor) {
+                alert("Only the Class Mayor or Developer can perform this action.");
+                return;
+            }
+            const targetSec = String(sectionCode || currentOfficerSession?.section_code || '').trim();
+            if (!targetSec || targetSec === 'ALL') {
+                alert("Please select a specific section first.");
+                return;
+            }
+
+            if (mode === 'abandon') {
+                const ok = await showCustomConfirmDialog({
+                    title: "Abandon Section Leadership",
+                    message: `Step down as Class Mayor of "${targetSec}"?
+
+Your classmates and quizzes will remain intact, and your role will be changed to Student.`,
+                    confirmText: "Abandon Section"
+                });
+                if (!ok) return;
+
+                await runGuardedAsyncAction('abandon_section_' + targetSec, async () => {
+                    const mayorId = currentOfficerSession?.student_id;
+                    if (!mayorId || mayorId === 'ADMIN') {
+                        alert("Cannot abandon section from Developer Admin account.");
+                        return;
+                    }
+                    const { error } = await supabaseClient
+                        .from('students')
+                        .update({ role: 'student', group_label: '' })
+                        .eq('student_id', mayorId);
+
+                    if (error) {
+                        alert("Failed to abandon section leadership: " + error.message);
+                        return;
+                    }
+                    const updatedProfile = { ...currentOfficerSession, role: 'student', group_label: '' };
+                    saveStudentIdentity(updatedProfile);
+                    currentOfficerSession = null;
+                    clearDeltaCache('roster_' + targetSec);
+                    alert(`You have stepped down as Class Mayor of ${targetSec}.`);
+                    switchNavTabToCategory('GC');
+                    renderFeed();
+                }, { overlayMessage: "Updating leadership status..." });
+            } else if (mode === 'delete') {
+                if (!isUserAdmin) {
+                    alert("Hard deletion of an entire section and its records is restricted to the Developer. As a Class Mayor, please use Abandon Section or Transfer Leadership.");
+                    return;
+                }
+                const ok = await showCustomConfirmDialog({
+                    title: "Delete Entire Section",
+                    message: `Permanently delete section "${targetSec}" and its registered students? This cannot be undone.`,
+                    confirmText: "Delete Section"
+                });
+                if (!ok) return;
+                const typed = await showCustomPromptDialog({
+                    title: "Final Confirmation",
+                    message: `Type ${targetSec} to confirm deleting this section:`,
+                    placeholder: targetSec
+                });
+                if (typed !== targetSec) {
+                    alert("Cancelled: Section code did not match.");
+                    return;
+                }
+                await runGuardedAsyncAction('hard_delete_section_' + targetSec, async () => {
+                    await supabaseClient.from('students').delete().eq('section_code', targetSec);
+                    const { error } = await supabaseClient.from('sections').delete().eq('section_code', targetSec);
+                    if (error) {
+                        alert("Failed to delete section: " + error.message);
+                        return;
+                    }
+                    cachedSections = cachedSections.filter(s => s.section_code !== targetSec);
+                    cachedSectionStudents = cachedSectionStudents.filter(s => s.section_code !== targetSec);
+                    clearDeltaCache('roster_' + targetSec);
+                    clearDeltaCache('roster_ALL');
+                    alert(`Section "${targetSec}" has been deleted.`);
+                    switchNavTabToCategory('GC');
+                    renderFeed();
+                }, { overlayMessage: `Deleting section ${targetSec}...` });
+            }
+        }
+
+        async function transferSectionLeadership(sectionCode) {
+            const isMayor = currentOfficerSession && currentOfficerSession.role === 'mayor';
+            if (!isUserAdmin && !isMayor) {
+                alert("Only the Class Mayor or Developer can transfer section leadership.");
+                return;
+            }
+            const targetSec = String(sectionCode || currentOfficerSession?.section_code || '').trim();
+            if (!targetSec || targetSec === 'ALL') {
+                alert("Please select a specific section first.");
+                return;
+            }
+            const candidates = cachedSectionStudents.filter(
+                s => s.section_code === targetSec && s.role !== 'mayor' && s.role !== 'teacher'
+            );
+            if (candidates.length === 0) {
+                alert("No eligible students found in this section to transfer leadership to.");
+                return;
+            }
+            const previewList = candidates.slice(0, 15).map(c => `• ${c.student_id} — ${c.full_name}`).join('\n');
+            const chosenId = await showCustomPromptDialog({
+                title: "Transfer Section Leadership",
+                message: `Enter the Student ID of the new Class Mayor for ${targetSec}:\n${previewList}${candidates.length > 15 ? '\n...and ' + (candidates.length - 15) + ' more' : ''}`,
+                placeholder: "Enter Student ID Number..."
+            });
+            if (!chosenId) return;
+
+            const newMayor = candidates.find(c => String(c.student_id).trim().toLowerCase() === chosenId.trim().toLowerCase());
+            if (!newMayor) {
+                alert(`No eligible student with ID "${chosenId}" found in ${targetSec}.`);
+                return;
+            }
+            const confirmed = await showCustomConfirmDialog({
+                title: "Confirm Leadership Transfer",
+                message: `Transfer Class Mayor role for ${targetSec} to ${newMayor.full_name} (${newMayor.student_id})?\n\nIf you are the current Mayor, your role will change to Student.`,
+                confirmText: "Transfer Leadership"
+            });
+            if (!confirmed) return;
+
+            await runGuardedAsyncAction('transfer_leadership_' + targetSec, async () => {
+                // Promote new mayor first
+                const { error: promoteErr } = await supabaseClient
+                    .from('students')
+                    .update({ role: 'mayor', group_label: 'Class Mayor' })
+                    .eq('student_id', newMayor.student_id);
+                if (promoteErr) {
+                    alert("Failed to promote new mayor: " + promoteErr.message);
+                    return;
+                }
+
+                // Demote outgoing mayor(s)
+                if (currentOfficerSession && currentOfficerSession.role === 'mayor' && currentOfficerSession.student_id !== newMayor.student_id) {
+                    const { error: demoteErr } = await supabaseClient
+                        .from('students')
+                        .update({ role: 'student', group_label: '' })
+                        .eq('student_id', currentOfficerSession.student_id);
+                    if (demoteErr) {
+                        // Rollback promotion on failure
+                        await supabaseClient
+                            .from('students')
+                            .update({ role: newMayor.role, group_label: newMayor.group_label || '' })
+                            .eq('student_id', newMayor.student_id);
+                        alert("Failed to update outgoing mayor role; transfer rolled back: " + demoteErr.message);
+                        return;
+                    }
+                    const updatedProfile = { ...currentOfficerSession, role: 'student', group_label: '' };
+                    saveStudentIdentity(updatedProfile);
+                    currentOfficerSession = null;
+                }
+
+                clearDeltaCache('roster_' + targetSec);
+                clearDeltaCache('roster_ALL');
+                alert(`Leadership transferred! ${newMayor.full_name} is now the Class Mayor of ${targetSec}.`);
+                await fetchStudentsForScope(isUserAdmin ? 'ALL' : targetSec);
+                if (!isUserAdmin) {
+                    switchNavTabToCategory('GC');
+                }
+                renderFeed();
+            }, { overlayMessage: "Transferring section leadership..." });
+        }
+
         async function deletePost(timestamp) {
             if (!isUserAdmin) return alert("Unauthorized.");
             if (!(await showCustomConfirmDialog({ title: "Delete Post", message: "Are you sure you want to delete this item?", confirmText: "Delete" }))) return;
@@ -7580,6 +7926,11 @@ The old code will stop working immediately.`)) return;
             }
 
             const filtered = cachedPosts.filter(p => p.category === activeCategory && p.type !== 'exam_quiz');
+            const devConfessionsBar = (isUserAdmin && activeCategory === 'CONFESSIONS' && filtered.length > 0)
+                ? `<div style="display:flex; justify-content:flex-end; margin-bottom:12px;">
+                        <button onclick="deleteAllConfessions()" style="background:#9b2226; color:#fff; border:1px solid #ff6b6b; padding:7px 14px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">🗑 Delete All Confessions (${filtered.length})</button>
+                   </div>`
+                : '';
             
             if (filtered.length === 0) {
                 feed.innerHTML = `<div style="color:var(--accent); font-size:14px;">No items in ${activeCategory} yet.</div>`;
