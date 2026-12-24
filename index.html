@@ -4258,6 +4258,21 @@
             };
             examStrikes = 0;
 
+            const liveWin = getEffectiveLiveWindowForSection(targetMeta, matchedStudent.section_code);
+            if (liveWin.enabled) {
+                const nowMs = Date.now();
+                if (liveWin.closeAtMs > 0 && nowMs >= liveWin.closeAtMs) {
+                    appendChatMessage(`🔒 <strong>${escapeHtml(targetExam.title)}</strong> closed at ${new Date(liveWin.closeAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`, false);
+                    return true;
+                }
+                if (liveWin.openAtMs > 0 && nowMs < liveWin.openAtMs) {
+                    const openLabel = new Date(liveWin.openAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    appendChatMessage(`⏳ <strong>Waiting Room:</strong> ${escapeHtml(targetExam.title)} opens at <strong>${escapeHtml(openLabel)}</strong>. Starts in <strong id="quiz-waiting-countdown">--</strong>.`, false);
+                    startQuizWaitingRoomCountdown(targetExam, liveWin.openAtMs, cleanPin);
+                    return true;
+                }
+            }
+
             appendChatMessage(`Welcome <strong>${escapeHtml(matchedStudent.full_name)}</strong> (${escapeHtml(matchedStudent.section_code)})! Opening <strong>${escapeHtml(targetExam.title)}</strong>...`, false);
             await selectStudentQuiz(targetExam.timestamp, cleanPin);
             return true;
@@ -4267,43 +4282,307 @@
             const raw = (exam && exam.blocked_students) ? String(exam.blocked_students) : "";
             const marker = "||META:";
             const idx = raw.indexOf(marker);
-            if (idx === -1) {
-                return {
-                    blockedRaw: raw.trim(),
-                    pin: "",
-                    perQuestionSeconds: 0,
-                    oneQuestionAtATime: true,
-                    sectionCode: exam?.section_code || 'ALL',
-                    groupLabel: exam?.group_label || '',
-                    creatorId: '',
-                    creatorRole: ''
-                };
-            }
-            const blockedRaw = raw.slice(0, idx).trim();
+            const fallback = {
+                blockedRaw: idx === -1 ? raw.trim() : raw.slice(0, idx).trim(),
+                pin: "",
+                perQuestionSeconds: 0,
+                oneQuestionAtATime: true,
+                sectionCode: exam?.section_code || 'ALL',
+                groupLabel: exam?.group_label || '',
+                creatorId: '',
+                creatorRole: '',
+                liveWindowEnabled: false,
+                openAtMs: 0,
+                closeAtMs: 0,
+                sectionTimers: {},
+                extSecretCode: '',
+                extMinutes: 5,
+                extMaxMinutes: 30,
+                extGrantedMinutes: 0
+            };
+            if (idx === -1) return fallback;
             try {
                 const parsed = JSON.parse(raw.slice(idx + marker.length));
                 return {
-                    blockedRaw,
+                    blockedRaw: fallback.blockedRaw,
                     pin: (parsed.pin || "").trim(),
                     perQuestionSeconds: parseInt(parsed.perQuestionSeconds, 10) || 0,
                     oneQuestionAtATime: parsed.oneQuestionAtATime !== false,
                     sectionCode: parsed.sectionCode || exam?.section_code || 'ALL',
                     groupLabel: parsed.groupLabel || exam?.group_label || '',
                     creatorId: parsed.creatorId || '',
-                    creatorRole: parsed.creatorRole || ''
+                    creatorRole: parsed.creatorRole || '',
+                    liveWindowEnabled: Boolean(parsed.liveWindowEnabled),
+                    openAtMs: Number(parsed.openAtMs) || 0,
+                    closeAtMs: Number(parsed.closeAtMs) || 0,
+                    sectionTimers: (parsed.sectionTimers && typeof parsed.sectionTimers === 'object') ? parsed.sectionTimers : {},
+                    extSecretCode: String(parsed.extSecretCode || '').trim(),
+                    extMinutes: Math.max(0, parseInt(parsed.extMinutes, 10) || 0),
+                    extMaxMinutes: Math.max(5, parseInt(parsed.extMaxMinutes, 10) || 30),
+                    extGrantedMinutes: Math.max(0, parseInt(parsed.extGrantedMinutes, 10) || 0)
                 };
             } catch (e) {
-                return {
-                    blockedRaw,
-                    pin: "",
-                    perQuestionSeconds: 0,
-                    oneQuestionAtATime: true,
-                    sectionCode: exam?.section_code || 'ALL',
-                    groupLabel: exam?.group_label || '',
-                    creatorId: '',
-                    creatorRole: ''
-                };
+                return fallback;
             }
+        }
+
+        function getEffectiveLiveWindowForSection(meta, sectionCode) {
+            const normSec = normalizeSectionCode(sectionCode || '');
+            const secCfg = (meta && meta.sectionTimers && normSec && meta.sectionTimers[normSec]) ? meta.sectionTimers[normSec] : null;
+            const openAtMs = (secCfg && Number(secCfg.openAtMs)) ? Number(secCfg.openAtMs) : (Number(meta?.openAtMs) || 0);
+            const closeAtMs = (secCfg && Number(secCfg.closeAtMs)) ? Number(secCfg.closeAtMs) : (Number(meta?.closeAtMs) || 0);
+            const durationSeconds = (secCfg && Number(secCfg.durationSeconds)) ? Number(secCfg.durationSeconds) : 0;
+            const enabled = Boolean((meta && meta.liveWindowEnabled) || openAtMs > 0 || closeAtMs > 0);
+            return { enabled, openAtMs, closeAtMs, durationSeconds, hasSectionOverride: Boolean(secCfg) };
+        }
+
+        function formatClockHMS(totalSec) {
+            const s = Math.max(0, parseInt(totalSec, 10) || 0);
+            const hrs = Math.floor(s / 3600);
+            const mins = Math.floor((s % 3600) / 60);
+            const rem = s % 60;
+            if (hrs > 0) return `${hrs}h ${String(mins).padStart(2,'0')}m ${String(rem).padStart(2,'0')}s`;
+            if (mins > 0) return `${mins}m ${String(rem).padStart(2,'0')}s`;
+            return `${rem}s`;
+        }
+
+        function setTotalExamClockPreset(totalSec) {
+            const hEl = document.getElementById('exam-dur-h');
+            const mEl = document.getElementById('exam-dur-m');
+            const sEl = document.getElementById('exam-dur-s');
+            if (hEl) hEl.value = Math.floor(totalSec / 3600);
+            if (mEl) mEl.value = Math.floor((totalSec % 3600) / 60);
+            if (sEl) sEl.value = totalSec % 60;
+            syncClockDurationHiddenInputs();
+        }
+
+        function setPerQuestionClockPreset(totalSec) {
+            const mEl = document.getElementById('exam-pq-m');
+            const sEl = document.getElementById('exam-pq-s');
+            if (mEl) mEl.value = Math.floor(totalSec / 60);
+            if (sEl) sEl.value = totalSec % 60;
+            syncClockDurationHiddenInputs();
+        }
+
+        function syncClockDurationHiddenInputs() {
+            const h = parseInt(document.getElementById('exam-dur-h')?.value, 10) || 0;
+            const m = parseInt(document.getElementById('exam-dur-m')?.value, 10) || 0;
+            const s = parseInt(document.getElementById('exam-dur-s')?.value, 10) || 0;
+            const totalInput = document.getElementById('exam-duration-input');
+            if (totalInput) totalInput.value = Math.max(0, h * 3600 + m * 60 + s);
+
+            const pm = parseInt(document.getElementById('exam-pq-m')?.value, 10) || 0;
+            const ps = parseInt(document.getElementById('exam-pq-s')?.value, 10) || 0;
+            const pqInput = document.getElementById('exam-per-q-duration-input');
+            if (pqInput) pqInput.value = Math.max(0, pm * 60 + ps);
+        }
+
+        function getTeacherQuizPrefsKey(teacherId) {
+            return `1k2_teacher_quiz_prefs_${String(teacherId || 'default')}`;
+        }
+
+        function saveTeacherQuizPrefs(teacherId, prefs) {
+            try {
+                localStorage.setItem(getTeacherQuizPrefsKey(teacherId), JSON.stringify(prefs));
+            } catch (_) {}
+        }
+
+        function loadTeacherQuizPrefs(teacherId) {
+            try {
+                const raw = localStorage.getItem(getTeacherQuizPrefsKey(teacherId));
+                return raw ? JSON.parse(raw) : null;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        let teacherPendingSectionTimers = {};
+        let waitingRoomIntervalId = null;
+
+        function parseLocalDateTimeInputMs(val) {
+            if (!val) return 0;
+            const d = new Date(val);
+            return isNaN(d.getTime()) ? 0 : d.getTime();
+        }
+
+        function renderTeacherSectionTimerChips() {
+            const wrap = document.getElementById('teacher-sec-timer-list');
+            if (!wrap) return;
+            const keys = Object.keys(teacherPendingSectionTimers).sort();
+            if (keys.length === 0) {
+                wrap.innerHTML = `<span style="font-size:11px; color:#888;">No per-section timers added yet. Default quiz schedule will apply to all sections.</span>`;
+                return;
+            }
+            wrap.innerHTML = keys.map(code => {
+                const cfg = teacherPendingSectionTimers[code];
+                const openStr = cfg.openAtMs ? new Date(cfg.openAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Any';
+                const closeStr = cfg.closeAtMs ? new Date(cfg.closeAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Any';
+                const durStr = cfg.durationSeconds > 0 ? formatClockHMS(cfg.durationSeconds) : 'Default';
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#1a1a1a; border:1px solid #444; border-radius:6px; padding:6px 10px; margin-bottom:5px; font-size:11.5px; color:#fff;">
+                        <span><strong style="color:#a3e635;">${escapeHtml(code)}</strong> · ${escapeHtml(openStr)} – ${escapeHtml(closeStr)} · Limit: ${escapeHtml(durStr)}</span>
+                        <button type="button" onclick="removeTeacherSectionTimer('${escapeHtml(code)}')" style="background:#9b2226; color:#fff; border:none; padding:2px 7px; border-radius:4px; cursor:pointer; font-size:10px;">Remove</button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function removeTeacherSectionTimer(code) {
+            delete teacherPendingSectionTimers[code];
+            renderTeacherSectionTimerChips();
+        }
+
+        function filterTeacherSectionSearch(query) {
+            const listEl = document.getElementById('teacher-sec-search-results');
+            if (!listEl) return;
+            const teacher = getActiveTeacherProfile();
+            const school = String(teacher?.school_name || '').trim().toLowerCase();
+            const q = String(query || '').trim().toLowerCase();
+            const schoolSections = cachedSections.filter(s => {
+                if (!s || !s.section_code || s.section_code === 'ALL') return false;
+                if (!school) return true;
+                return String(s.school_name || '').trim().toLowerCase() === school;
+            });
+            const matches = schoolSections.filter(s => {
+                if (!q) return true;
+                return String(s.section_code).toLowerCase().includes(q) || String(s.section_name || '').toLowerCase().includes(q);
+            });
+            if (matches.length === 0) {
+                listEl.innerHTML = `<div style="padding:7px 10px; font-size:11px; color:#888;">No matching sections in your registered school${teacher?.school_name ? ` (${escapeHtml(teacher.school_name)})` : ''}.</div>`;
+            } else {
+                listEl.innerHTML = matches.map(s => `
+                    <div onmousedown="event.preventDefault(); selectTeacherSectionForTimer('${escapeHtml(s.section_code)}')" style="padding:7px 10px; font-size:12px; color:#fff; cursor:pointer; border-bottom:1px solid #2c2c2c;">
+                        <strong style="color:#a3e635;">${escapeHtml(s.section_code)}</strong> — ${escapeHtml(s.section_name || '')}
+                    </div>
+                `).join('');
+            }
+            listEl.classList.remove('hidden');
+        }
+
+        function selectTeacherSectionForTimer(code) {
+            const inp = document.getElementById('teacher-sec-search-input');
+            const list = document.getElementById('teacher-sec-search-results');
+            if (inp) inp.value = code;
+            if (list) list.classList.add('hidden');
+        }
+
+        function addTeacherSectionTimer() {
+            const code = normalizeSectionCode(document.getElementById('teacher-sec-search-input')?.value || '');
+            if (!code) {
+                alert("Please search and select a section code from your school first.");
+                return;
+            }
+            const openVal = document.getElementById('teacher-sec-open-time')?.value || '';
+            const closeVal = document.getElementById('teacher-sec-close-time')?.value || '';
+            const dm = parseInt(document.getElementById('teacher-sec-dur-m')?.value, 10) || 0;
+            const openAtMs = parseLocalDateTimeInputMs(openVal);
+            const closeAtMs = parseLocalDateTimeInputMs(closeVal);
+            if (openAtMs && closeAtMs && closeAtMs <= openAtMs) {
+                alert("Section close time must be after its open time.");
+                return;
+            }
+            teacherPendingSectionTimers[code] = {
+                openAtMs,
+                closeAtMs,
+                durationSeconds: dm * 60
+            };
+            const inp = document.getElementById('teacher-sec-search-input');
+            if (inp) inp.value = '';
+            renderTeacherSectionTimerChips();
+        }
+
+        async function handleChatbotExtendTimeCommand(rawText) {
+            const trimmed = String(rawText || '').trim();
+            const lower = trimmed.toLowerCase();
+            const activeExamTs = activeQuizRuntimeState?.examTimestamp || currentExamSession?.selectedQuizTimestamp;
+            if (!activeExamTs) return false;
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(activeExamTs));
+            if (!exam) return false;
+            const meta = parseExamMetadata(exam);
+
+            // Secret teacher-issued extend command/code (exact match)
+            if (meta.extSecretCode && lower === meta.extSecretCode.toLowerCase()) {
+                const addMins = meta.extMinutes > 0 ? meta.extMinutes : 5;
+                if (meta.extGrantedMinutes + addMins > meta.extMaxMinutes) {
+                    appendChatMessage(`⚠ Maximum allowed extension (${meta.extMaxMinutes} min) has already been reached for this quiz.`, false);
+                    return true;
+                }
+                const addSec = addMins * 60;
+                const addMs = addSec * 1000;
+                if (activeQuizRuntimeState) {
+                    activeQuizRuntimeState.totalTimeLeft = (activeQuizRuntimeState.totalTimeLeft || 0) + addSec;
+                }
+                if (meta.closeAtMs > 0) {
+                    meta.closeAtMs += addMs;
+                }
+                meta.extGrantedMinutes += addMins;
+                const rawBlocked = String(exam.blocked_students || '');
+                const blockedPart = rawBlocked.split('||META:')[0] || '';
+                const updatedBlocked = `${blockedPart}||META:${JSON.stringify(meta)}`;
+                exam.blocked_students = updatedBlocked;
+                try {
+                    await supabaseClient.from('posts').update({ blocked_students: updatedBlocked }).eq('timestamp', exam.timestamp);
+                } catch (_) {}
+                appendChatMessage(`Time extended by <strong>+${addMins} minutes</strong>! Your quiz timer has been updated.`, false);
+                return true;
+            }
+
+            // Student request for extra time (rate-limited: 1 per 2 minutes)
+            if (/\b(extend\s*(my\s*)?time|request\s*extend|request\s*extra\s*time)\b/i.test(lower)) {
+                const stuId = currentExamSession?.identifier || 'unknown';
+                const rlKey = `1k2_ext_req_rl_${exam.timestamp}_${stuId}`;
+                const lastReq = parseInt(localStorage.getItem(rlKey) || '0', 10);
+                if (Date.now() - lastReq < 2 * 60 * 1000) {
+                    const waitSec = Math.ceil((2 * 60 * 1000 - (Date.now() - lastReq)) / 1000);
+                    appendChatMessage(`⏳ Please wait ${waitSec}s before sending another time extension request.`, false);
+                    return true;
+                }
+                localStorage.setItem(rlKey, String(Date.now()));
+                const now = new Date();
+                try {
+                    await supabaseClient.from('posts').insert([{
+                        category: 'QUIZ_EXT_REQ',
+                        type: 'quiz_ext_req',
+                        author: String(stuId),
+                        author_name: currentExamSession?.name || 'Student',
+                        section_code: meta.pin || currentExamSession?.sectionCode || 'ALL',
+                        group_label: 'PENDING',
+                        title: `Extend Request: ${exam.title}`,
+                        text: JSON.stringify({ examTimestamp: exam.timestamp, studentId: stuId, studentName: currentExamSession?.name || 'Student', sectionCode: currentExamSession?.sectionCode || '' }),
+                        timestamp: now.getTime(),
+                        time: `${now.getHours()}:${String(now.getMinutes()).padStart(2,'0')} / ${now.getDate()}/${now.getMonth()+1}/${now.getFullYear()}`
+                    }]);
+                } catch (_) {}
+                appendChatMessage(`Time extension request logged! Ask your teacher for the secret extension command/code to type here.`, false);
+                return true;
+            }
+            return false;
+        }
+
+        function clearWaitingRoomTimer() {
+            if (waitingRoomIntervalId) {
+                clearInterval(waitingRoomIntervalId);
+                waitingRoomIntervalId = null;
+            }
+        }
+
+        function startQuizWaitingRoomCountdown(exam, openAtMs, cleanPin) {
+            clearWaitingRoomTimer();
+            const update = () => {
+                const diffMs = openAtMs - Date.now();
+                if (diffMs <= 0) {
+                    clearWaitingRoomTimer();
+                    appendChatMessage(`<strong>${escapeHtml(exam.title)}</strong> is now OPEN! Entering quiz...`, false);
+                    enterQuizViaChatbotAccessCode(cleanPin);
+                    return;
+                }
+                const el = document.getElementById('quiz-waiting-countdown');
+                if (el) {
+                    el.innerText = formatClockHMS(Math.ceil(diffMs / 1000));
+                }
+            };
+            update();
+            waitingRoomIntervalId = setInterval(update, 1000);
         }
 
         function shuffleArrayCopy(arr) {
@@ -4871,9 +5150,20 @@ The old code will stop working immediately.`)) return;
             const groupLabel = groupLabelEl ? groupLabelEl.value.trim() : (officer.group_label || '');
             const randomize = document.getElementById('exam-randomize-toggle').checked;
             const oneQuestionAtATime = document.getElementById('exam-oneway-toggle').checked;
+            syncClockDurationHiddenInputs();
             const durationSec = parseInt(document.getElementById('exam-duration-input').value) || 0;
             const perQuestionSec = parseInt(document.getElementById('exam-per-q-duration-input').value) || 0;
             let accessPin = document.getElementById('exam-pin-input').value.trim().toUpperCase();
+            const liveWindowEnabled = Boolean(document.getElementById('exam-live-window-toggle')?.checked);
+            const openAtMs = parseLocalDateTimeInputMs(document.getElementById('exam-open-time-input')?.value || '');
+            const closeAtMs = parseLocalDateTimeInputMs(document.getElementById('exam-close-time-input')?.value || '');
+            const extSecretCode = (document.getElementById('exam-ext-secret-input')?.value || '').trim();
+            const extMinutes = Math.max(0, parseInt(document.getElementById('exam-ext-minutes-input')?.value, 10) || 5);
+            const savePrefsChecked = Boolean(document.getElementById('exam-save-prefs-toggle')?.checked);
+            if (liveWindowEnabled && openAtMs && closeAtMs && closeAtMs <= openAtMs) {
+                alert("Quiz close time must be after the start time.");
+                return;
+            }
             const blockedStudentsInput = document.getElementById('exam-blocked-input').value.trim();
             const qItems = document.querySelectorAll('.question-builder-item');
 
@@ -4932,6 +5222,18 @@ The old code will stop working immediately.`)) return;
                 ? "Developer Admin"
                 : `${officer.full_name} (${roleTag}${groupLabel ? ' - ' + groupLabel : ''})`;
 
+            if (savePrefsChecked && officer && officer.student_id) {
+                saveTeacherQuizPrefs(officer.student_id, {
+                    durationSec,
+                    perQuestionSec,
+                    randomize,
+                    oneQuestionAtATime,
+                    liveWindowEnabled,
+                    extMinutes,
+                    sectionTimers: { ...teacherPendingSectionTimers }
+                });
+            }
+
             const packedBlockedAndMeta = `${blockedStudentsInput}||META:${JSON.stringify({
                 pin: accessPin,
                 perQuestionSeconds: perQuestionSec,
@@ -4939,8 +5241,17 @@ The old code will stop working immediately.`)) return;
                 sectionCode: targetSection,
                 groupLabel: groupLabel,
                 creatorId: officer.student_id,
-                creatorRole: officer.role
+                creatorRole: officer.role,
+                liveWindowEnabled,
+                openAtMs,
+                closeAtMs,
+                sectionTimers: { ...teacherPendingSectionTimers },
+                extSecretCode,
+                extMinutes,
+                extMaxMinutes: 30,
+                extGrantedMinutes: 0
             })}`;
+            teacherPendingSectionTimers = {};
 
             const now = new Date();
             const examData = {
@@ -6615,8 +6926,71 @@ The old code will stop working immediately.`)) return;
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
-                        <input type="number" id="exam-duration-input" placeholder="Total Exam Timer in Seconds (e.g. 300 for 5 mins, 0 for none)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="number" id="exam-per-q-duration-input" placeholder="Per-Question Timer in Seconds (e.g. 25, or 0 for none)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
+                        <input type="hidden" id="exam-duration-input" value="0">
+                        <input type="hidden" id="exam-per-q-duration-input" value="0">
+                        <div style="background:#141414; border:1px solid #444; border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
+                            <div style="font-size:12px; font-weight:bold; color:#a3e635; margin-bottom:6px;">Total Exam Timer (Clock Picker)</div>
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+                                <input type="number" id="exam-dur-h" min="0" max="23" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">hr</span>
+                                <input type="number" id="exam-dur-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
+                                <input type="number" id="exam-dur-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">sec</span>
+                                <button type="button" onclick="setTotalExamClockPreset(900)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">15m</button>
+                                <button type="button" onclick="setTotalExamClockPreset(1800)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">30m</button>
+                                <button type="button" onclick="setTotalExamClockPreset(3600)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">1h</button>
+                                <button type="button" onclick="setTotalExamClockPreset(0)" style="background:#444; color:#ddd; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">None</button>
+                            </div>
+                            <div style="font-size:12px; font-weight:bold; color:#a3e635; margin:8px 0 6px 0;">Per-Question Timer (Clock Picker)</div>
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                <input type="number" id="exam-pq-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
+                                <input type="number" id="exam-pq-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">sec</span>
+                                <button type="button" onclick="setPerQuestionClockPreset(15)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">15s</button>
+                                <button type="button" onclick="setPerQuestionClockPreset(30)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">30s</button>
+                                <button type="button" onclick="setPerQuestionClockPreset(60)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">1m</button>
+                                <button type="button" onclick="setPerQuestionClockPreset(0)" style="background:#444; color:#ddd; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">None</button>
+                            </div>
+                        </div>
+                        <div style="background:#141414; border:1px solid var(--border-color); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
+                            <label style="display:block; font-size:12px; font-weight:bold; color:#D1A954; margin-bottom:8px;">
+                                <input type="checkbox" id="exam-live-window-toggle"> Enable Live Quiz Window (Exact Open &amp; Close Time + Waiting Room)
+                            </label>
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; margin-bottom:8px;">
+                                <div>
+                                    <label style="font-size:11px; color:#ccc; display:block;">Open Time</label>
+                                    <input type="datetime-local" id="exam-open-time-input" style="width:100%; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                </div>
+                                <div>
+                                    <label style="font-size:11px; color:#ccc; display:block;">Close Time</label>
+                                    <input type="datetime-local" id="exam-close-time-input" style="width:100%; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                </div>
+                            </div>
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:8px; margin-bottom:8px;">
+                                <div>
+                                    <label style="font-size:11px; color:#ccc; display:block;">Secret Extend Command/Code (Chatbot)</label>
+                                    <input type="text" id="exam-ext-secret-input" placeholder="e.g. EXT-5M-9K2" style="width:100%; padding:6px; background:#222; color:#a3e635; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                </div>
+                                <div>
+                                    <label style="font-size:11px; color:#ccc; display:block;">Extension Amount (Minutes)</label>
+                                    <input type="number" id="exam-ext-minutes-input" min="1" max="30" value="5" style="width:100%; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                </div>
+                            </div>
+                            <div style="border-top:1px solid #333; padding-top:8px; margin-top:8px;">
+                                <div style="font-size:11.5px; font-weight:bold; color:#a3e635; margin-bottom:5px;">Per-Section Timer (School-Scoped Search)</div>
+                                <div style="position:relative; margin-bottom:6px;">
+                                    <input type="text" id="teacher-sec-search-input" autocomplete="off" placeholder="🔍 Search section code in your registered school..." onfocus="filterTeacherSectionSearch(this.value)" oninput="filterTeacherSectionSearch(this.value)" style="width:100%; padding:6px 8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                    <div id="teacher-sec-search-results" class="hidden" style="position:absolute; left:0; right:0; top:100%; max-height:140px; overflow-y:auto; background:#181818; border:1px solid var(--border-color); border-radius:4px; z-index:9800;"></div>
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:6px;">
+                                    <input type="datetime-local" id="teacher-sec-open-time" title="Section Open Time" style="flex:1; min-width:140px; padding:5px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; font-size:11px;">
+                                    <input type="datetime-local" id="teacher-sec-close-time" title="Section Close Time" style="flex:1; min-width:140px; padding:5px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; font-size:11px;">
+                                    <input type="number" id="teacher-sec-dur-m" min="0" placeholder="Min" style="width:60px; padding:5px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; font-size:11px;">
+                                    <button type="button" onclick="addTeacherSectionTimer()" style="background:#1d4ed8; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">+ Add Section Timer</button>
+                                </div>
+                                <div id="teacher-sec-timer-list"></div>
+                            </div>
+                            <label style="display:block; font-size:11.5px; color:#ddd; margin-top:8px;">
+                                <input type="checkbox" id="exam-save-prefs-toggle" checked> Save these timer &amp; quiz preferences for next quiz
+                            </label>
+                        </div>
                         <input type="text" id="exam-blocked-input" placeholder="Blocked Last Names or IDs (comma-separated, e.g. Adolfo, Pairez)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <label style="display:block; margin-bottom:8px; color:#111; font-weight:bold;"><input type="checkbox" id="exam-randomize-toggle" checked> Shuffle question order AND A–D multiple-choice options</label>
                         <label style="display:block; margin-bottom:15px; color:#111; font-weight:bold;"><input type="checkbox" id="exam-oneway-toggle" checked> One-way flow (1 question at a time, lock previous answers)</label>
@@ -8325,6 +8699,12 @@ Your classmates and quizzes will remain intact, and your role will be changed to
                             .eq('timestamp', dm.timestamp);
                     } catch (_) {}
                 }
+                return;
+            }
+
+            // 0-ext. Check secret extend command or student extend-time request
+            const handledByExt = await handleChatbotExtendTimeCommand(rawText);
+            if (handledByExt) {
                 return;
             }
 
