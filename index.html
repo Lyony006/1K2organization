@@ -600,7 +600,7 @@
                 transform: translateY(0px);
             }
             50% {
-                transform: translateY(-20px);
+                transform: translateY(-5px);
             }
         }
         @keyframes devMsgGlow {
@@ -3065,8 +3065,11 @@
         }
 
         async function unbindStudentDevice(bindingId, studentName) {
-            const canUnbind = isUserAdmin || (currentOfficerSession && ['mayor', 'teacher'].includes(currentOfficerSession.role));
-            if (!canUnbind) return;
+            const canUnbind = isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'teacher');
+            if (!canUnbind) {
+                alert("Unauthorized: Class Mayors cannot unbind student devices.");
+                return;
+            }
             if (!(await showCustomConfirmDialog({ title: "Unbind Device", message: `Unbind registered device for ${studentName}? They will be able to register a new device on their next login.`, confirmText: "Unbind" }))) return;
 
             const { error } = await supabaseClient
@@ -3715,6 +3718,55 @@
             else standardFields.classList.remove('hidden');
         }
 
+        // --- AUTO-CLEANUP: QUIZZES (> 30 DAYS) & CONFESSIONS (> 14 DAYS) ---
+        const AUTO_CLEANUP_LAST_RUN_KEY = '1k2_auto_cleanup_last_run_ms';
+        const AUTO_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // once per day
+        const QUIZ_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 1 month (30 days)
+        const CONFESSION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 2 weeks (14 days)
+
+        async function autoCleanupExpiredContent() {
+            const canRunCleanup = isUserAdmin || (currentOfficerSession && ['mayor', 'teacher'].includes(currentOfficerSession.role));
+            if (!canRunCleanup) return;
+            try {
+                const now = Date.now();
+                const lastRun = parseInt(localStorage.getItem(AUTO_CLEANUP_LAST_RUN_KEY) || '0', 10);
+                if (now - lastRun < AUTO_CLEANUP_INTERVAL_MS) return;
+                localStorage.setItem(AUTO_CLEANUP_LAST_RUN_KEY, String(now));
+
+                const quizCutoff = now - QUIZ_MAX_AGE_MS;
+                const confessionCutoff = now - CONFESSION_MAX_AGE_MS;
+
+                // Delete quizzes older than 1 month (and their submissions)
+                const { data: oldQuizzes } = await supabaseClient
+                    .from('posts')
+                    .select('timestamp')
+                    .eq('type', 'exam_quiz')
+                    .lt('timestamp', quizCutoff);
+
+                if (Array.isArray(oldQuizzes) && oldQuizzes.length > 0) {
+                    const oldTimestamps = oldQuizzes.map(q => Number(q.timestamp)).filter(Boolean);
+                    if (oldTimestamps.length > 0) {
+                        await supabaseClient.from('submissions').delete().in('exam_timestamp', oldTimestamps);
+                        await supabaseClient.from('posts').delete().eq('type', 'exam_quiz').in('timestamp', oldTimestamps);
+                        cachedPosts = cachedPosts.filter(p => !(p.type === 'exam_quiz' && oldTimestamps.includes(Number(p.timestamp))));
+                    }
+                }
+
+                // Delete confessions older than 2 weeks
+                await supabaseClient
+                    .from('posts')
+                    .delete()
+                    .eq('category', 'CONFESSIONS')
+                    .eq('type', 'post')
+                    .lt('timestamp', confessionCutoff);
+
+                cachedPosts = cachedPosts.filter(p => !(p.category === 'CONFESSIONS' && p.type === 'post' && Number(p.timestamp) < confessionCutoff));
+                writeDeltaCache('posts_feed', cachedPosts);
+            } catch (e) {
+                console.warn('Auto-cleanup skipped:', e);
+            }
+        }
+
         // --- LOW-EGRESS CLOUD DATA FETCH ---
         async function fetchDataFromCloud(forceRefresh = false) {
             const now = Date.now();
@@ -3782,6 +3834,7 @@
 
                 cachedPosts = postsData || [];
                 writeDeltaCache('posts_feed', cachedPosts);
+                autoCleanupExpiredContent();
 
                 const saved = getSavedStudentIdentity();
                 if (saved && saved.studentId && !isUserAdmin) {
@@ -4952,11 +5005,26 @@ The old code will stop working immediately.`)) return;
             if (!error) await fetchDataFromCloud(true);
         }
 
+        function canDeleteQuiz(exam) {
+            if (!exam) return false;
+            if (isCurrentUserQuizCreator(exam)) return true;
+            const saved = getSavedStudentIdentity();
+            const officer = currentOfficerSession || (saved && saved.profile);
+            if (officer && officer.role === 'mayor' && !isTeacherGatedQuiz(exam)) {
+                const mayorSec = normalizeSectionCode(officer.section_code || '');
+                const examSec = normalizeSectionCode(exam.section_code || '');
+                if (mayorSec && examSec && mayorSec === examSec) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         async function deleteEntireQuiz(examTimestamp) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
             if (!exam) return;
 
-            if (!isCurrentUserQuizCreator(exam)) {
+            if (!canDeleteQuiz(exam)) {
                 alert("Unauthorized: Only the quiz creator, Section Mayor, or Developer can delete this quiz.");
                 return;
             }
@@ -5894,8 +5962,9 @@ The old code will stop working immediately.`)) return;
             searchedMembers.forEach(st => {
                 const bound = cachedDeviceBindings.find(b => String(b.user_id) === String(st.student_id));
                 const roleBadgeClass = st.role === 'mayor' ? 'role-mayor' : (st.role === 'teacher' ? 'role-teacher' : (st.role === 'group_leader' ? 'role-leader' : 'role-student'));
+                const canUnbindDevice = isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'teacher');
                 const deviceCell = bound
-                    ? `<span style="color:#a3e635;">Bound</span> <button data-id="${escapeHtml(bound.id)}" data-name="${escapeHtml(st.full_name)}" onclick="unbindStudentDevice(this.dataset.id, this.dataset.name)" style="background:#444; color:#fff; border:none; padding:2px 6px; border-radius:3px; font-size:10px; cursor:pointer;">Unbind</button>`
+                    ? `<span style="color:#a3e635;">Bound</span>${canUnbindDevice ? ` <button data-id="${escapeHtml(bound.id)}" data-name="${escapeHtml(st.full_name)}" onclick="unbindStudentDevice(this.dataset.id, this.dataset.name)" style="background:#444; color:#fff; border:none; padding:2px 6px; border-radius:3px; font-size:10px; cursor:pointer;">Unbind</button>` : ''}`
                     : `<span style="color:#777;">Not bound</span>`;
                 const rowSearch = `${st.student_id || ''} ${st.full_name || ''} ${st.nickname || ''} ${st.section_code || ''} ${st.role || ''} ${st.group_label || ''}`;
 
@@ -6365,7 +6434,7 @@ The old code will stop working immediately.`)) return;
                             <p style="color:#ff6b6b; font-weight:bold;">✤ You have already completed all available active examinations for ${escapeHtml(studentSec)}. Great job Мой Друг! 🤗</p>
                         </div>
                     `;
-                } else if (uncompletedLiveExams.length > 1 && !currentExamSession.selectedQuizTimestamp) {
+                } else if (uncompletedLiveExams.length >= 1 && !currentExamSession.selectedQuizTimestamp) {
                     html += `
                         <div class="announcement-item" style="max-width:100%;">
                             <h3 style="margin-top:0; color:var(--text); border-bottom:1px solid #444; padding-bottom:8px;">Select a Quiz to Take (${escapeHtml(studentSec)})</h3>
@@ -6393,8 +6462,7 @@ The old code will stop working immediately.`)) return;
                     html += `</div></div>`;
                 } else {
                     let targetExamTimestamp = currentExamSession.selectedQuizTimestamp;
-                    if (!targetExamTimestamp && uncompletedLiveExams.length === 1) {
-                        selectStudentQuiz(uncompletedLiveExams[0].timestamp);
+                    if (!targetExamTimestamp) {
                         return;
                     }
 
@@ -6590,6 +6658,7 @@ The old code will stop working immediately.`)) return;
                         
                         const quizCreator = exam.creator_name || "Instructor / Officer";
                         const canModify = isCurrentUserQuizCreator(exam);
+                        const canDelete = canDeleteQuiz(exam);
                         const canViewAnswers = canModify;
                         const qList = Array.isArray(exam.questions) ? exam.questions : [];
 
@@ -6613,8 +6682,8 @@ The old code will stop working immediately.`)) return;
                                         ${canModify ? `
                                             <button onclick="regenerateQuizAccessCode(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">↻ Regenerate Code</button>
                                             <button onclick="toggleQuizLiveStatus(${exam.timestamp})" style="${liveButtonStyle} border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${liveButtonText}</button>
-                                            <button onclick="deleteEntireQuiz(${exam.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete</button>
                                         ` : ''}
+                                        ${canDelete ? `<button onclick="deleteEntireQuiz(${exam.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete</button>` : ''}
                                     </div>
                                 </div>
                                 
