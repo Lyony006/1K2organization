@@ -4386,51 +4386,77 @@
             if (pqInput) pqInput.value = Math.max(0, pm * 60 + ps);
         }
 
-        function syncTimerControlStates() {
+        function syncTimerControlStates(changedSource = null) {
+            const examTimerToggle = document.getElementById('exam-timer-activate-toggle');
+            const pqTimerToggle = document.getElementById('exam-pq-timer-toggle');
             const liveToggle = document.getElementById('exam-live-window-toggle');
             const oneWayToggle = document.getElementById('exam-oneway-toggle');
-            const liveOn = Boolean(liveToggle && liveToggle.checked);
-            const oneWayOn = Boolean(oneWayToggle && oneWayToggle.checked);
 
-            // 1. Disable Total Exam Timer when Live Quiz Window is checked
-            const totalIds = ['exam-dur-h', 'exam-dur-m', 'exam-dur-s'];
-            totalIds.forEach(id => {
+            // Enforce mutually exclusive single timer choice: Exam Timer, Per-Question Timer, or Live Quiz Timer
+            if (changedSource === 'exam' && examTimerToggle && examTimerToggle.checked) {
+                if (pqTimerToggle) pqTimerToggle.checked = false;
+                if (liveToggle) liveToggle.checked = false;
+            } else if (changedSource === 'pq' && pqTimerToggle && pqTimerToggle.checked) {
+                if (examTimerToggle) examTimerToggle.checked = false;
+                if (liveToggle) liveToggle.checked = false;
+                if (oneWayToggle && !oneWayToggle.checked) oneWayToggle.checked = true;
+            } else if (changedSource === 'live' && liveToggle && liveToggle.checked) {
+                if (examTimerToggle) examTimerToggle.checked = false;
+                if (pqTimerToggle) pqTimerToggle.checked = false;
+            } else if (changedSource === 'oneway' && oneWayToggle && !oneWayToggle.checked) {
+                if (pqTimerToggle) pqTimerToggle.checked = false;
+            } else {
+                // Initial normalization so at most one timer is active
+                if (liveToggle && liveToggle.checked) {
+                    if (examTimerToggle) examTimerToggle.checked = false;
+                    if (pqTimerToggle) pqTimerToggle.checked = false;
+                } else if (pqTimerToggle && pqTimerToggle.checked) {
+                    if (examTimerToggle) examTimerToggle.checked = false;
+                    if (oneWayToggle && !oneWayToggle.checked) pqTimerToggle.checked = false;
+                }
+            }
+
+            const oneWayOn = Boolean(oneWayToggle && oneWayToggle.checked);
+            const examOn = Boolean(examTimerToggle && examTimerToggle.checked);
+            const pqOn = Boolean(pqTimerToggle && pqTimerToggle.checked && oneWayOn);
+            const liveOn = Boolean(liveToggle && liveToggle.checked);
+
+            // 1. Total Exam Timer controls
+            ['exam-dur-h', 'exam-dur-m', 'exam-dur-s'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) {
-                    el.disabled = liveOn;
-                    if (liveOn) el.value = 0;
+                    el.disabled = !examOn;
+                    if (!examOn) el.value = 0;
                 }
             });
             document.querySelectorAll('[data-total-preset]').forEach(btn => {
-                btn.disabled = liveOn;
-                btn.style.opacity = liveOn ? '0.4' : '1';
-                btn.style.cursor = liveOn ? 'not-allowed' : 'pointer';
+                btn.disabled = !examOn;
+                btn.style.opacity = examOn ? '1' : '0.4';
+                btn.style.cursor = examOn ? 'pointer' : 'not-allowed';
             });
             const totalWrap = document.getElementById('total-exam-timer-wrap');
-            if (totalWrap) {
-                totalWrap.style.opacity = liveOn ? '0.20' : '1';
-            }
+            if (totalWrap) totalWrap.style.opacity = examOn ? '1' : '0.45';
 
-            // 2. Enable Per-Question Timer only when One-way flow is checked
-            const pqIds = ['exam-pq-m', 'exam-pq-s'];
-            pqIds.forEach(id => {
+            // 2. Per-Question Timer controls (requires One-way flow AND Per-Question checkbox)
+            if (pqTimerToggle) {
+                pqTimerToggle.disabled = !oneWayOn;
+            }
+            ['exam-pq-m', 'exam-pq-s'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) {
-                    el.disabled = !oneWayOn;
-                    if (!oneWayOn) el.value = 0;
+                    el.disabled = !pqOn;
+                    if (!pqOn) el.value = 0;
                 }
             });
             document.querySelectorAll('[data-pq-preset]').forEach(btn => {
-                btn.disabled = !oneWayOn;
-                btn.style.opacity = !oneWayOn ? '0.4' : '1';
-                btn.style.cursor = !oneWayOn ? 'not-allowed' : 'pointer';
+                btn.disabled = !pqOn;
+                btn.style.opacity = pqOn ? '1' : '0.4';
+                btn.style.cursor = pqOn ? 'pointer' : 'not-allowed';
             });
             const pqWrap = document.getElementById('per-question-timer-wrap');
-            if (pqWrap) {
-                pqWrap.style.opacity = oneWayOn ? '1' : '0.20';
-            }
+            if (pqWrap) pqWrap.style.opacity = pqOn ? '1' : '0.45';
 
-            // Show/hide Live Quiz Window inner controls
+            // 3. Live Quiz Window inner controls
             const liveInner = document.getElementById('live-window-inner-panel');
             if (liveInner) {
                 liveInner.classList.toggle('hidden', !liveOn);
@@ -5197,8 +5223,10 @@
         async function regenerateQuizAccessCode(examTimestamp) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
             if (!exam) return;
-            if (!isCurrentUserQuizCreator(exam)) {
-                alert("Only the quiz author or Developer can regenerate this quiz's access code.");
+            const activeTeacher = getActiveTeacherProfile();
+            const isTeacherOrAdmin = isUserAdmin || Boolean(activeTeacher && activeTeacher.role === 'teacher');
+            if (!isTeacherOrAdmin || !isCurrentUserQuizCreator(exam)) {
+                alert("Teacher Access Only: Only the quiz's Teacher (or Developer) can regenerate this quiz's access code.");
                 return;
             }
             if (!confirm(`Regenerate a new access code for "${exam.title}"?
@@ -5237,9 +5265,12 @@ The old code will stop working immediately.`)) return;
             const randomize = document.getElementById('exam-randomize-toggle').checked;
             const oneQuestionAtATime = document.getElementById('exam-oneway-toggle').checked;
             syncClockDurationHiddenInputs();
-            const liveWindowEnabled = Boolean(document.getElementById('exam-live-window-toggle')?.checked);
-            const durationSec = liveWindowEnabled ? 0 : (parseInt(document.getElementById('exam-duration-input').value) || 0);
-            const perQuestionSec = oneQuestionAtATime ? (parseInt(document.getElementById('exam-per-q-duration-input').value) || 0) : 0;
+            const canUseLiveTimer = isUserAdmin || officer.role === 'teacher';
+            const examTimerActive = Boolean(document.getElementById('exam-timer-activate-toggle')?.checked);
+            const pqTimerActive = Boolean(oneQuestionAtATime && document.getElementById('exam-pq-timer-toggle')?.checked);
+            const liveWindowEnabled = canUseLiveTimer && Boolean(document.getElementById('exam-live-window-toggle')?.checked);
+            const durationSec = (liveWindowEnabled || pqTimerActive || !examTimerActive) ? 0 : (parseInt(document.getElementById('exam-duration-input').value) || 0);
+            const perQuestionSec = (!liveWindowEnabled && pqTimerActive) ? (parseInt(document.getElementById('exam-per-q-duration-input').value) || 0) : 0;
             let accessPin = document.getElementById('exam-pin-input').value.trim().toUpperCase();
             const openAtMs = parseLocalDateTimeInputMs(document.getElementById('exam-open-time-input')?.value || '');
             const closeAtMs = parseLocalDateTimeInputMs(document.getElementById('exam-close-time-input')?.value || '');
@@ -5487,7 +5518,11 @@ The old code will stop working immediately.`)) return;
 
         async function downloadQuizPDF(examTimestamp, sectionFilter = null) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
-            if (!exam || !exam.submissions || exam.submissions.length === 0) {
+            if (!exam || !isCurrentUserQuizCreator(exam)) {
+                alert("Access Restricted: Only the quiz author/owner can download the PDF score report.");
+                return;
+            }
+            if (!exam.submissions || exam.submissions.length === 0) {
                 alert("No submissions available to export for this quiz.");
                 return;
             }
@@ -6548,6 +6583,11 @@ The old code will stop working immediately.`)) return;
         }
 
         function toggleScoreboardCollapse(examTimestamp) {
+            const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!exam || !isCurrentUserQuizCreator(exam)) {
+                alert("Access Restricted: Only the quiz author/owner can expand and view these score records.");
+                return;
+            }
             const key = String(examTimestamp);
             const current = scoreboardCollapsedState[key] === true;
             scoreboardCollapsedState[key] = !current;
@@ -6572,6 +6612,11 @@ The old code will stop working immediately.`)) return;
         }
 
         async function toggleQuizAnalysisPanel(examTimestamp) {
+            const examCheck = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            if (!examCheck || !isCurrentUserQuizCreator(examCheck)) {
+                alert("Access Restricted: Only the quiz author/owner can view quiz analysis.");
+                return;
+            }
             const key = String(examTimestamp);
             const panelEl = document.getElementById(`quiz-analysis-panel-${key}`);
             if (!panelEl) return;
@@ -6973,9 +7018,12 @@ The old code will stop working immediately.`)) return;
 
                     if (activeQuizRuntimeState.oneQuestionAtATime) {
                         const isLastQuestion = (activeQuizRuntimeState.currentIndex + 1) >= totalQCount;
+                        const activeItem = activeQuizRuntimeState.questions[activeQuizRuntimeState.currentIndex];
+                        const activeSavedAns = activeItem ? String(activeQuizRuntimeState.answers[activeItem.originalIndex] || '').trim() : '';
+                        const hasAnswer = activeSavedAns.length > 0;
                         html += `
                             <p style="font-size:10px; color:#9b2226; font-weight:bold; margin-top:10px;">⚠ One-way mode: Once you advance, you cannot return to previous questions.</p>
-                            <button type="submit" style="background:${isLastQuestion ? '#64B500' : '#D1A954'}; color:#111111; border:none; padding:10px 20px; font-weight:bold; border-radius:4px; margin-top:8px; cursor:pointer; width:100%;">
+                            <button type="submit" id="oneway-lock-btn-${exam.timestamp}" ${hasAnswer ? '' : 'disabled'} style="background:${isLastQuestion ? '#64B500' : '#D1A954'}; color:#111111; border:none; padding:10px 20px; font-weight:bold; border-radius:4px; margin-top:8px; cursor:${hasAnswer ? 'pointer' : 'not-allowed'}; opacity:${hasAnswer ? '1' : '0.45'}; width:100%;">
                                 ${isLastQuestion ? 'Lock & Submit Examination' : 'Lock Answer & Next Question ➔'}
                             </button>
                         `;
@@ -7016,8 +7064,11 @@ The old code will stop working immediately.`)) return;
                         <input type="hidden" id="exam-duration-input" value="0">
                         <input type="hidden" id="exam-per-q-duration-input" value="0">
                         <div style="background:#141414; border:2px solid var(--annc-bg); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
-                            <div id="total-exam-timer-wrap">
-                                <div style="font-size:12px; font-weight:bold; color:#a3e635; margin-bottom:6px;">Exam Timer <span style="font-weight:normal; color:#aaa;">For Non-Live Quiz only</span></div>
+                            <div style="font-size:11px; color:#D1A954; margin-bottom:8px;">Choose <strong>only one</strong> timer mode below (or leave all unchecked for an untimed quiz):</div>
+                            <label style="display:block; margin-bottom:6px; color:#a3e635; font-weight:bold; font-size:12px;">
+                                <input type="checkbox" id="exam-timer-activate-toggle" onchange="syncTimerControlStates('exam')"> Activate Exam Timer <span style="font-weight:normal; color:#aaa;">(For Non-Live Quiz only)</span>
+                            </label>
+                            <div id="total-exam-timer-wrap" style="padding-left:18px; margin-bottom:10px;">
                                 <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
                                     <input type="number" id="exam-dur-h" min="0" max="23" value="0" oninput="syncClockDurationHiddenInputs()" style="width:28px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">hr</span>
                                     <input type="number" id="exam-dur-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:28px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
@@ -7028,9 +7079,13 @@ The old code will stop working immediately.`)) return;
                                     <button type="button" data-total-preset="1" onclick="setTotalExamClockPreset(0)" style="background:#444; color:#ddd; border:none; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">None</button>
                                 </div>
                             </div>
-                        <label style="display:block; margin-bottom:15px; color:#D1A954; font-weight:bold; font-size:12px;"><input type="checkbox" id="exam-oneway-toggle" checked onchange="syncTimerControlStates()"> One-way flow (1 question at a time)</label>                            
-                            <div id="per-question-timer-wrap">
-                                <div style="font-size:12px; font-weight:bold; color:#a3e635; margin:8px 0 6px 0;">Per-Question Timer <span style="font-weight:normal; color:#aaa;">For One-way flow</span></div>
+                            <label style="display:block; margin-bottom:8px; color:#D1A954; font-weight:bold; font-size:12px;">
+                                <input type="checkbox" id="exam-oneway-toggle" checked onchange="syncTimerControlStates('oneway')"> One-way flow (1 question at a time)
+                            </label>
+                            <label style="display:block; margin-bottom:6px; color:#a3e635; font-weight:bold; font-size:12px;">
+                                <input type="checkbox" id="exam-pq-timer-toggle" onchange="syncTimerControlStates('pq')"> Activate Per-Question Timer <span style="font-weight:normal; color:#aaa;">(For One-way flow)</span>
+                            </label>
+                            <div id="per-question-timer-wrap" style="padding-left:18px;">
                                 <div style="display:flex; gap:3px; align-items:center; flex-wrap:wrap;">
                                     <input type="number" id="exam-pq-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:28px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
                                     <input type="number" id="exam-pq-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:28px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">sec</span>
@@ -7041,9 +7096,10 @@ The old code will stop working immediately.`)) return;
                                 </div>
                             </div>
                         </div>
+                        ${(isTeacher || isUserAdmin) ? `
                         <div style="background:#141414; border:1px solid var(--border-color); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
                             <label style="display:block; font-size:12px; font-weight:bold; color:#D1A954; margin-bottom:8px;">
-                                <input type="checkbox" id="exam-live-window-toggle" onchange="syncTimerControlStates()"> Enable Live Quiz Timer
+                                <input type="checkbox" id="exam-live-window-toggle" onchange="syncTimerControlStates('live')"> Enable Live Quiz Timer <span style="font-weight:normal; color:#aaa;">(Teacher Access Only)</span>
                             </label>
                             <div id="live-window-inner-panel" class="hidden">
                                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:8px; margin-bottom:8px;">
@@ -7075,6 +7131,7 @@ The old code will stop working immediately.`)) return;
                                 </label>
                             </div>
                         </div>
+                        ` : ''}
 
                         <label style="display:block; margin-bottom:8px; color:#111; font-weight:bold; font-size:14px;"><input type="checkbox" id="exam-randomize-toggle" checked> Shuffle question order and it's multiple-choice options</label>
 
@@ -7138,7 +7195,7 @@ The old code will stop working immediately.`)) return;
                                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                         ${meta.pin ? `<button onclick="copyQuizAccessCode('${escapeHtml(meta.pin)}')" style="background:#334155; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;"> Copy Code</button>` : ''}
                                         ${canModify ? `
-                                            <button onclick="regenerateQuizAccessCode(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">↻ Regenerate Code</button>
+                                            ${(isTeacher || isUserAdmin) ? `<button onclick="regenerateQuizAccessCode(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">↻ Regenerate Code</button>` : ''}
                                             <button onclick="toggleQuizLiveStatus(${exam.timestamp})" style="${liveButtonStyle} border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${liveButtonText}</button>
                                         ` : ''}
                                         ${canDelete ? `<button onclick="deleteEntireQuiz(${exam.timestamp})" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete</button>` : ''}
@@ -7195,6 +7252,7 @@ The old code will stop working immediately.`)) return;
                 } else {
                     scoreboardExams.forEach(exam => {
                         const meta = parseExamMetadata(exam);
+                        const canViewScoreRecords = isUserAdmin || isCurrentUserQuizCreator(exam);
                         let subs = exam.submissions || cachedAllSubmissions.filter(s => Number(s.exam_timestamp) === Number(exam.timestamp));
 
                         const groupedBySection = {};
@@ -7218,13 +7276,24 @@ The old code will stop working immediately.`)) return;
                                         </span>
                                     </div>
                                     <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                                        ${subs.length > 0 ? `<button onclick="downloadQuizPDF(${exam.timestamp})" style="background:#2a9d8f; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Download Combined PDF</button>` : ''}
-                                        <button id="scoreboard-toggle-btn-${exam.timestamp}" onclick="toggleScoreboardCollapse(${exam.timestamp})" style="background:#334155; color:#fff; border:1px solid var(--border-color); padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${scoreboardCollapsedState[String(exam.timestamp)] ? '▾ Expand' : '▴ Collapse'}</button>
-                                        <button onclick="toggleQuizAnalysisPanel(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Analysis</button>
+                                        ${canViewScoreRecords ? `
+                                            ${subs.length > 0 ? `<button onclick="downloadQuizPDF(${exam.timestamp})" style="background:#2a9d8f; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Download Combined PDF</button>` : ''}
+                                            <button id="scoreboard-toggle-btn-${exam.timestamp}" onclick="toggleScoreboardCollapse(${exam.timestamp})" style="background:#334155; color:#fff; border:1px solid var(--border-color); padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${scoreboardCollapsedState[String(exam.timestamp)] ? '▾ Expand' : '▴ Collapse'}</button>
+                                            <button onclick="toggleQuizAnalysisPanel(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Analysis</button>
+                                        ` : `
+                                            <button disabled style="background:#333; color:#888; border:1px solid #555; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:not-allowed; font-size:11px;">🔒 Author Only</button>
+                                        `}
                                     </div>
                                 </div>
+                                ${canViewScoreRecords ? `
                                 <div id="quiz-analysis-panel-${exam.timestamp}" class="hidden" style="background:#141414; border:1px solid var(--border-color); border-radius:8px; padding:12px; margin-top:10px; color:#fff;"></div>
                                 <div id="scoreboard-body-${exam.timestamp}" class="${scoreboardCollapsedState[String(exam.timestamp)] ? 'hidden' : ''}">
+                                ` : `
+                                <div id="scoreboard-body-${exam.timestamp}" style="padding:10px 0 2px 0; font-size:12px; color:#fca5a5;">
+                                    🔒 Score records, analysis, and PDF export are restricted to the quiz author/owner only.
+                                </div>
+                                <div class="hidden">
+                                `}
                         `;
 
                         if (subs.length === 0) {
@@ -7355,9 +7424,18 @@ The old code will stop working immediately.`)) return;
         function recordStudentAnswer(originalIdx, val) {
             if (!activeQuizRuntimeState) return;
             activeQuizRuntimeState.answers[originalIdx] = val;
+            if (activeQuizRuntimeState.oneQuestionAtATime) {
+                const btn = document.getElementById(`oneway-lock-btn-${activeQuizRuntimeState.examTimestamp}`);
+                if (btn) {
+                    const hasAns = String(val || '').trim().length > 0;
+                    btn.disabled = !hasAns;
+                    btn.style.opacity = hasAns ? '1' : '0.45';
+                    btn.style.cursor = hasAns ? 'pointer' : 'not-allowed';
+                }
+            }
         }
 
-        function advanceOneWayQuestion(examTimestamp) {
+        function advanceOneWayQuestion(examTimestamp, isAutoTimeout = false) {
             if (!activeQuizRuntimeState) return;
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
             if (!exam) return;
@@ -7376,6 +7454,11 @@ The old code will stop working immediately.`)) return;
                     if (textInput) {
                         activeQuizRuntimeState.answers[origIdx] = textInput.value;
                     }
+                }
+                const currentAns = String(activeQuizRuntimeState.answers[origIdx] || '').trim();
+                if (!isAutoTimeout && !currentAns) {
+                    alert("Please select or type an answer before locking and moving to the next question.");
+                    return;
                 }
             }
 
@@ -7421,7 +7504,7 @@ The old code will stop working immediately.`)) return;
                 if (activeQuizRuntimeState.questionTimeLeft <= 0) {
                     clearInterval(activeQuestionTimers[examTimestamp]);
                     delete activeQuestionTimers[examTimestamp];
-                    advanceOneWayQuestion(examTimestamp);
+                    advanceOneWayQuestion(examTimestamp, true);
                 }
             }, 1000);
         }
@@ -7712,7 +7795,10 @@ The old code will stop working immediately.`)) return;
 
         function viewSubmissionBreakdownModal(examTimestamp, submissionId) {
             const exam = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
-            if (!exam) return;
+            if (!exam || !isCurrentUserQuizCreator(exam)) {
+                alert("Access Restricted: Only the quiz author/owner can view submission details.");
+                return;
+            }
             const subs = exam.submissions || cachedAllSubmissions.filter(s => Number(s.exam_timestamp) === Number(examTimestamp));
             const sub = subs.find(s => String(s.id) === String(submissionId));
             if (!sub) return;
