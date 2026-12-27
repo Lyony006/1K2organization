@@ -22,7 +22,7 @@
             --accent: #F2F0EA;
             --border-color: #D1A954;
             --btn-bg: #7A4E2D;
-            --std-cnt: #7A4E2D;
+            --std-cnt: #99851E;
             --annc-bg: #D5B78B;
             --annc-meta: #222;
             --nav-hover:#111111;            
@@ -416,7 +416,7 @@
             border: 1px solid var(--border-color);
         }
         .author-quescreator {
-            background-color: #c4c4c4;
+            background-color: var(--annc-bg);
             color: var(--text);
             font-family: var(--font);
             padding: 15px 20px;
@@ -6840,8 +6840,8 @@ The old code will stop working immediately.`)) return;
                         html += `
                             <div class="exam-gate-container-s">
                                 <h3>♘ Student / Teacher Examination Login</h3>
-                                <p style="font-size:12px; color:#ddd; margin-bottom:12px;">Enter your registered Full Name (First Name Last Name, or Last Name, First Name).</p>
-                                <input type="text" id="exam-student-name-input" placeholder="Full Name (e.g. Juan Dela Cruz or Dela Cruz, Juan)">
+                                <p style="font-size:12px; color:#ddd; margin-bottom:12px;">Enter your registered Full Name (First Name, Last Name or ID number).</p>
+                                <input type="text" id="exam-student-name-input" placeholder="Full Name (e.g. Juan Dela Cruz)">
                                 <button onclick="loginExamStudent()">Proceed to Quizzes</button>
                                 <p style="font-size:11px; color:#eee; margin-top:10px; margin-bottom:0;">Joining a Teacher's quiz with an Access Code? Type the code directly into <strong>Vanya Chatbot</strong> (bottom-right).</p>
                             </div>
@@ -7072,9 +7072,9 @@ The old code will stop working immediately.`)) return;
                     </div>
                     <div class="author-quescreator" style="max-width:100%; margin-bottom: 25px;">
                         <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>
-                        <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
+                        <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
+                        <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
+                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
                         <input type="hidden" id="exam-duration-input" value="0">
                         <input type="hidden" id="exam-per-q-duration-input" value="0">
                         <div style="background:#141414; border:1px solid var(--border-color); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
@@ -7100,9 +7100,9 @@ The old code will stop working immediately.`)) return;
                                 <div id="total-exam-timer-wrap">
                                     <div style="font-size:12px; font-weight:bold; color:#a3e635; margin-bottom:6px;">Total Exam Timer (Clock Picker)</div>
                                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-                                        <input type="number" id="exam-dur-h" min="0" max="23" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">hr</span>
-                                        <input type="number" id="exam-dur-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
-                                        <input type="number" id="exam-dur-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">sec</span>
+                                        <input type="number" id="exam-dur-h" min="0" max="23" value="0" oninput="syncClockDurationHiddenInputs()" style="width:25px; padding:6px; background:#222; color:#fff; border:2px solid var(--border-color); border-radius:4px;"> <span style="font-size:11px;">hr</span>
+                                        <input type="number" id="exam-dur-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:25px; padding:6px; background:#222; color:#fff; border:2px solid var(--border-color); border-radius:4px;"> <span style="font-size:11px;">min</span>
+                                        <input type="number" id="exam-dur-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:25px; padding:6px; background:#222; color:#fff; border:2px solid var(--border-color); border-radius:4px;"> <span style="font-size:11px;">sec</span>
                                         <button type="button" data-total-preset="1" onclick="setTotalExamClockPreset(900)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">15m</button>
                                         <button type="button" data-total-preset="1" onclick="setTotalExamClockPreset(1800)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">30m</button>
                                         <button type="button" data-total-preset="1" onclick="setTotalExamClockPreset(3600)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">1h</button>
@@ -7113,8 +7113,8 @@ The old code will stop working immediately.`)) return;
                                 <div id="per-question-timer-wrap" class="hidden">
                                     <div style="font-size:12px; font-weight:bold; color:#a3e635; margin:4px 0 6px 0;">Per-Question Timer (Clock Picker) — <span style="font-weight:normal; color:#aaa;">automatically enables One-way flow</span></div>
                                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                                        <input type="number" id="exam-pq-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">min</span>
-                                        <input type="number" id="exam-pq-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:64px; padding:6px; background:#222; color:#fff; border:1px solid #555; border-radius:4px;"> <span style="font-size:11px;">sec</span>
+                                        <input type="number" id="exam-pq-m" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:25px; padding:6px; background:#222; color:#fff; border:2px solid var(--border-color); border-radius:4px;"> <span style="font-size:11px;">min</span>
+                                        <input type="number" id="exam-pq-s" min="0" max="59" value="0" oninput="syncClockDurationHiddenInputs()" style="width:25px; padding:6px; background:#222; color:#fff; border:2px solid var(--border-color); border-radius:4px;"> <span style="font-size:11px;">sec</span>
                                         <button type="button" data-pq-preset="1" onclick="setPerQuestionClockPreset(15)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">15s</button>
                                         <button type="button" data-pq-preset="1" onclick="setPerQuestionClockPreset(30)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">30s</button>
                                         <button type="button" data-pq-preset="1" onclick="setPerQuestionClockPreset(60)" style="background:#333; color:#fff; border:1px solid #555; padding:4px 8px; border-radius:4px; font-size:11px; cursor:pointer;">1m</button>
@@ -7126,7 +7126,7 @@ The old code will stop working immediately.`)) return;
                                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:8px; margin-bottom:8px;">
                                     <div>
                                         <label style="font-size:11px; color:#ccc; display:block;">Shared Secret Extend Command (Chatbot)</label>
-                                        <input type="text" id="exam-ext-secret-input" placeholder="e.g. EXT-5M-9K2" style="width:100%; padding:6px; background:#222; color:#a3e635; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
+                                        <input type="text" id="exam-ext-secret-input" placeholder="e.g. EXT-5M-9K2" style="width:50%; padding:6px; background:#222; color:#a3e635; border:1px solid #555; border-radius:4px; box-sizing:border-box;">
                                     </div>
                                     <div>
                                         <label style="font-size:11px; color:#ccc; display:block;">Shared Extension Time (Minutes)</label>
@@ -7152,9 +7152,9 @@ The old code will stop working immediately.`)) return;
                                 </label>
                             </div>
                         </div>
-                        <input type="text" id="exam-blocked-input" placeholder="Blocked Last Names or IDs (comma-separated, e.g. Adolfo, Pairez)" style="width:100%; padding:8px; background:#111; color:#fff; border:1px solid #555; margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <label style="display:block; margin-bottom:8px; color:#fff; font-weight:bold;"><input type="checkbox" id="exam-randomize-toggle" checked> Shuffle question order AND A–D multiple-choice options</label>
-                        <label style="display:block; margin-bottom:15px; color:#fff; font-weight:bold;"><input type="checkbox" id="exam-oneway-toggle" checked onchange="syncTimerControlStates()"> One-way flow (1 question at a time, lock previous answers)</label>
+
+                        <label style="display:block; margin-bottom:8px; color:#fff; font-weight:bold;font-size:12px;"><input type="checkbox" id="exam-randomize-toggle" checked> Shuffle question order and multiple-choice options</label>
+                        <label style="display:block; margin-bottom:15px; color:#fff; font-weight:bold; font-size:12px;"><input type="checkbox" id="exam-oneway-toggle" checked onchange="syncTimerControlStates()"> One-way flow (1 question at a time)</label>
                         
                         <details style="background:#1a1a1a; border:1px dashed var(--border-color); border-radius:8px; padding:10px; margin-bottom:12px;">
                             <summary style="cursor:pointer; color:#a3e635; font-weight:bold; font-size:13px;">Bulk Paste Ready Quiz (Auto-Convert to Questions)</summary>
@@ -7309,7 +7309,7 @@ The old code will stop working immediately.`)) return;
                                 <div id="quiz-analysis-panel-${exam.timestamp}" class="hidden" style="background:#141414; border:1px solid var(--border-color); border-radius:8px; padding:12px; margin-top:10px; color:#fff;"></div>
                                 <div id="scoreboard-body-${exam.timestamp}" class="${scoreboardCollapsedState[String(exam.timestamp)] ? 'hidden' : ''}">
                                 ` : `
-                                <div style="font-size:12px; color:#fca5a5; margin-top:10px;">Score records, analysis, and PDF export are restricted to the quiz author/owner and Developer.</div>
+                                <div style="font-size:12px; color:#9b2226; margin-top:10px;">Score records, analysis, and PDF export are restricted to the quiz author/owner and Developer.</div>
                                 <div id="scoreboard-body-${exam.timestamp}" class="hidden">
                                 `}
                         `;
@@ -8393,13 +8393,13 @@ Your classmates and quizzes will remain intact, and your role will be changed to
                         Enter the <strong>Registry Invite Code</strong> issued by the Developer to unlock your registration form.
                     </p>
 
-                    <label style="font-size:12px; color:var(--accent); font-weight:bold;">Step 1: Developer Registry Code *</label>
+                    <label style="font-size:12px; color:var(--accent); font-weight:bold;">Step 1: REGISTRY CODE*</label>
                     <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px; flex-wrap:wrap;">
-                        <input type="text" id="reg-one-time-code" value="${escapeHtml(codeFromUrl)}" ${isCodeLockedFromUrl ? 'readonly' : ''} placeholder="e.g. MYR-XXXX-1234, TCH-XXXX-1234, or MTPL-XXXX-7690" style="flex:1; min-width:200px; margin-bottom:0; text-transform:uppercase; ${isCodeLockedFromUrl ? 'opacity:0.8;' : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault(); verifyAndApplyInviteCodePreview(false);}">
+                        <input type="text" id="reg-one-time-code" value="${escapeHtml(codeFromUrl)}" ${isCodeLockedFromUrl ? 'readonly' : ''} placeholder="e.g. MTPL-XXXX-7690" style="flex:1; min-width:200px; margin-bottom:0;border:2px solid var(--border-color); text-transform:uppercase; ${isCodeLockedFromUrl ? 'opacity:0.8;' : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault(); verifyAndApplyInviteCodePreview(false);}">
                         ${!isCodeLockedFromUrl ? `<button type="button" onclick="verifyAndApplyInviteCodePreview(false)" style="background:var(--btn-bg); color:#fff; border:1px solid var(--border-color); padding:10px 14px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">Verify Code</button>` : ''}
                     </div>
-                    <div id="reg-code-status" style="font-size:12px; margin-bottom:14px; padding:8px 10px; background:#1c1c1c; border-radius:6px; border:1px solid #333;">
-                        <span style="color:#aaa;">Enter your Developer Registry Code above to unlock the registration form.</span>
+                    <div id="reg-code-status" style="font-size:12px; margin-bottom:14px; padding:8px 10px; background: transparent; border-radius:6px; border:1px solid #333;">
+                        <span style="color:#9b2226;">☛ Issued for Class Mayors and Teachers only.</span>
                     </div>
 
                     <div id="reg-step2-container" class="hidden">
