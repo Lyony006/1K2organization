@@ -22,14 +22,14 @@
             --accent: #F2F0EA;
             --border-color: #D1A954;
             --btn-bg: #7A4E2D;
-            --std-cnt: #99851E;
+            --std-cnt: transparent;
             --annc-bg: #D5B78B;
             --annc-meta: #222;
             --nav-hover:#111111;            
         }
 
-        [data-theme="brown"] {
-            --bg-color:#111;
+        [data-theme="white"] {
+            --bg-color:#fff;
             --bg-image: url('bg-white.jpg');
             --card-bg: #c4c4c4;
             --timer-bg:#111111;
@@ -64,7 +64,7 @@
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background-color: var(--bg-color);
-            background-image: linear-gradient(rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0.65)), var(--bg-image);
+            background-image: linear-gradient(rgba(0, 0, 0, 0.40), rgba(0, 0, 0, 0.35)), var(--bg-image);
             background-size: cover;
             background-position: center;
             background-repeat: no-repeat;
@@ -159,8 +159,9 @@
         }
 
         .brand-sub {
-            font-size: 11.5px;
-            color: #aaaaaa;
+            margin-top:1px;
+            font-size: 10px;
+            color: #BDBDBD;
         }
 
         .theme-selector-box {
@@ -1206,7 +1207,7 @@
             <label for="theme-select">Background Theme:</label>
             <select id="theme-select" onchange="changeTheme(this.value)">
                 <option value="default">Aurelius</option>
-                <option value="brown">Velmora</option>
+                <option value="white">Velmora</option>
                 <option value="purple">Queen's Orchid</option>                
             </select>
         </div>
@@ -1231,9 +1232,9 @@
             </div>
             <div class="nav-item" onclick="filterCategory('GC', this)">✤ E-QUIZ</div>            
             <div class="nav-item active" onclick="filterCategory('LINKS', this)">✤ ANC.</div>
-            <div class="nav-item" onclick="filterCategory('TEXT', this)">✤ TEXT</div>
             <div class="nav-item" onclick="filterCategory('CONFESSIONS', this)">CONFESSIONS</div>
             <div class="nav-item" id="nav-registry" onclick="filterCategory('REGISTRY', this)">✤ REGISTRY</div>
+             <div class="nav-item" onclick="filterCategory('TEXT', this)">✤ ABOUT</div>           
         </div>
 
         <div class="main-content">
@@ -7024,7 +7025,7 @@ The old code will stop working immediately.`)) return;
                         <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional — share with classmates)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
+                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
                         <input type="hidden" id="exam-duration-input" value="0">
                         <input type="hidden" id="exam-per-q-duration-input" value="0">
                         <div style="background:#141414; border:1px solid var(--border-color); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
@@ -7155,7 +7156,7 @@ The old code will stop working immediately.`)) return;
                                             <span>⚘ ${escapeHtml(exam.title)}</span>
                                             ${canViewAnswers
                                                 ? `<span style="font-size:11px; color:#D1A954; background:#1f1a10; border:1px solid #D1A954; padding:2px 6px; border-radius:4px;">▾ Expand</span>`
-                                                : `<span style="font-size:11px; color:#fca5a5; background:#2b1215; border:1px solid #9b2226; padding:2px 6px; border-radius:4px;">🔒 Locked — Author only</span>`}
+                                                : `<span style="font-size:11px; color:#fca5a5; background:#2b1215; border:1px solid #9b2226; padding:2px 6px; border-radius:4px;">Author only can access</span>`}
                                         </h4>
                                         <span style="font-size:12px; color:#aaa;">
                                             Section: ${escapeHtml(exam.section_code || 'ALL')} | Creator: ${escapeHtml(quizCreator)} | Status: ${isLive ? '🟢 LIVE' : '🔴 UNLIVE'}
@@ -7238,7 +7239,7 @@ The old code will stop working immediately.`)) return;
                             <div class="announcement-item" style="max-width:100%;">
                                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid #444; padding-bottom:8px;">
                                     <div>
-                                        <h3 style="margin:0;">${escapeHtml(exam.title)} — Scoreboard</h3>
+                                        <h3 style="margin:0;">${escapeHtml(exam.title)} | Scoreboard</h3>
                                         <span style="font-size:11px; color:var(--annc-meta);">
                                             Creator: ${escapeHtml(exam.creator_name || 'Instructor')}
                                             ${meta.pin ? ` | Access Code: <strong>${escapeHtml(meta.pin)}</strong>` : ''}
@@ -7251,7 +7252,7 @@ The old code will stop working immediately.`)) return;
                                             <button id="scoreboard-toggle-btn-${exam.timestamp}" onclick="toggleScoreboardCollapse(${exam.timestamp})" style="background:#334155; color:#fff; border:1px solid var(--border-color); padding:6px 10px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">${scoreboardCollapsedState[String(exam.timestamp)] ? '▾ Expand' : '▴ Collapse'}</button>
                                             <button onclick="toggleQuizAnalysisPanel(${exam.timestamp})" style="background:#4f46e5; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Analysis</button>
                                         ` : `
-                                            <button disabled style="background:#2b2b2b; color:#888; border:1px solid #444; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:not-allowed; font-size:12px;">🔒 Locked — Author Only</button>
+                                            <button disabled style="background:#2b2b2b; color:#888; border:1px solid #444; padding:6px 10px; border-radius:4px; font-weight:bold; cursor:not-allowed; font-size:12px;">Author only can access</button>
                                         `}
                                     </div>
                                 </div>
@@ -7259,13 +7260,13 @@ The old code will stop working immediately.`)) return;
                                 <div id="quiz-analysis-panel-${exam.timestamp}" class="hidden" style="background:#141414; border:1px solid var(--border-color); border-radius:8px; padding:12px; margin-top:10px; color:#fff;"></div>
                                 <div id="scoreboard-body-${exam.timestamp}" class="${scoreboardCollapsedState[String(exam.timestamp)] ? 'hidden' : ''}">
                                 ` : `
-                                <div style="font-size:12px; color:#9b2226; margin-top:10px;">Score records, analysis, and PDF export are restricted to the quiz author/owner and Developer.</div>
+                                <div style="font-size:12px; color:#9b2226; margin-top:10px;">Score records, analysis, and PDF export are restricted to the quiz author/owner.</div>
                                 <div id="scoreboard-body-${exam.timestamp}" class="hidden">
                                 `}
                         `;
 
                         if (subs.length === 0) {
-                            html += `<p style="font-size:13px; color:#555; margin-top:10px;">No student submissions recorded yet for this quiz.</p>`;
+                            html += `<p style="font-size:12px; color:var(--text); margin-top:10px;">No student submissions recorded yet for this quiz.</p>`;
                         } else {
                             const getNumericCorrect = (s) => {
                                 if (typeof s.correct === 'number') return s.correct;
