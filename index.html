@@ -30,7 +30,7 @@
 
         [data-theme="brown"] {
             --bg-color:#111;
-            --bg-image: url('bg-brown.webp');
+            --bg-image: url('bg-white.jpg');
             --card-bg: #c4c4c4;
             --timer-bg:#111111;
             --timer-text:#D1A954;            
@@ -43,41 +43,10 @@
             --annc-bg: #d9d9d9;
             --annc-meta: #222;
         }
-        [data-theme="imperial"] {
-            --bg-color: #080808;
-            --bg-image: url('bg-imperial.webp');
-            --card-bg: #6C0200;
-            --timer-bg:#D9B6A3;
-            --timer-text:#111111;            
-            --text-dark: #111111;
-            --text:#C5A059;
-            --accent: #C5A059;
-            --border-color: #292929;
-            --btn-bg: #111111;
-            --std-cnt: #292929;            
-            --annc-bg: #111111;
-            --annc-meta: #fff;
-            --nav-hover:#FF4500;            
-        }
-        [data-theme="emerald"] {
-            --bg-color: #07120a;
-            --bg-image: url('bg-emerald.webp');
-            --card-bg: #1b2e21;
-            --timer-bg:#333;
-            --timer-text:#a3e635;            
-            --text-dark: #23643D;
-            --text: #ffffff;
-            --font: Serif;
-            --accent: #a3e635;
-            --border-color: #10b981;
-            --btn-bg: #047857;
-            --std-cnt: #23643D;            
-            --annc-bg:transparent;
-            --annc-meta: #9ca3af;
-        }
+
         [data-theme="purple"] {
             --bg-color: #30003A;
-            --bg-image: url('bg-purple.webp');
+            --bg-image: url('bg-purple.jpg');
             --card-bg: #440052;
             --timer-bg:#111111;
             --timer-text:#D1A954;            
@@ -90,22 +59,6 @@
             --annc-bg:  transparent;
             --annc-meta: #fff;
             --nav-hover:#30003A;
-        }        
-        [data-theme="vader"] {
-            --bg-color: #050505;
-            --bg-image: url('bg-vader.webp');
-            --card-bg: #34373B;
-            --timer-bg:#18191C;
-            --timer-text:#C62828;            
-            --text-dark: #111111;
-            --text:#A7A9AC;
-            --accent: #fff;
-            --border-color: #C62828;
-            --btn-bg: #111111;
-            --std-cnt: #34373B;            
-            --annc-bg: #18191C;
-            --annc-meta: #fff;
-            --nav-hover:#111111;
         }        
 
         body {
@@ -1254,9 +1207,6 @@
             <select id="theme-select" onchange="changeTheme(this.value)">
                 <option value="default">Aurelius</option>
                 <option value="brown">Velmora</option>
-                <option value="imperial">Imperial</option>
-                <option value="vader">Darth Vader</option>                
-                <option value="emerald">Krypton</option>
                 <option value="purple">Queen's Orchid</option>                
             </select>
         </div>
