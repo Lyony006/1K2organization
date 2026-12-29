@@ -39,7 +39,7 @@
             --accent: #292929;
             --border-color: #B67200;
             --btn-bg: #7A4E2D;
-            --std-cnt: #7A4E2D;            
+            --std-cnt: #B67200;            
             --annc-bg: #d9d9d9;
             --annc-meta: #222;
         }
@@ -6237,7 +6237,7 @@ The old code will stop working immediately.`)) return;
                 if (teacherAllowedSections.length === 0) {
                     feed.innerHTML = `
                         <div style="margin-bottom:10px;">
-                            <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
+                            <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
                         </div>
                         <div class="announcement-item" style="max-width:100%; background:#2c1b1b; color:#fff; border:1px solid #9b2226;">
                             <h4 style="margin-top:0; color:#ff6b6b;">Section Roster Restricted</h4>
@@ -6300,7 +6300,7 @@ The old code will stop working immediately.`)) return;
 
             let html = `
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                    <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
+                    <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
                         ${effectiveFilter !== 'ALL' && (isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'mayor')) ? `
                             <button onclick="transferSectionLeadership('${escapeHtml(effectiveFilter)}')" style="background:#1d4ed8; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">⇄ Transfer Leadership</button>
@@ -6933,7 +6933,7 @@ The old code will stop working immediately.`)) return;
                         ${uncompletedLiveExams.length > 1 ? `<button onclick="clearAllExamTimers(); activeQuizRuntimeState=null; disarmExamTracker(); currentExamSession.selectedQuizTimestamp=null; renderFeed();" style="background:#333; color:#fff; border:1px solid var(--border-color); padding:6px 12px; border-radius:4px; margin-bottom:15px; cursor:pointer;">⬅ Choose Another Quiz</button>` : ''}
                         <div class="announcement-item" style="max-width:100%;">
                             <div class="exam-timer-floating" style="display:flex; justify-content:space-around; flex-wrap:wrap; gap:8px;">
-                                <span id="timer-display-${exam.timestamp}">${exam.duration_seconds > 0 ? 'Loading...' : 'Time: Untimed'}</span>
+                                <span id="timer-display-${exam.timestamp}">${exam.duration_seconds > 0 ? 'Loading...' :''}</span>
                                 ${activeQuizRuntimeState.oneQuestionAtATime && activeQuizRuntimeState.perQuestionSeconds > 0 ? `<span id="q-timer-display-${exam.timestamp}" style="color:#ff6b6b;">Question Timer: ${activeQuizRuntimeState.questionTimeLeft}s</span>` : ''}
                                 <span>Strikes: ${examStrikes} / 3</span>
                             </div>
@@ -7025,7 +7025,8 @@ The old code will stop working immediately.`)) return;
                         <h3>✤ ${isTeacher ? 'Teacher Quiz Studio' : 'Quiz Studio'} (${escapeHtml(currentAuthorName)})</h3>
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
-                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
+                        <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code (Auto-generated on publish)' : 'Quiz Access Code (optional)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
+                        <input type="text" id="exam-blocked-input" placeholder="Blocked ID number (optional)" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">                           
                         <input type="hidden" id="exam-duration-input" value="0">
                         <input type="hidden" id="exam-per-q-duration-input" value="0">
                         <div style="background:#141414; border:1px solid var(--border-color); border-radius:6px; padding:10px; margin-bottom:10px; color:#fff;">
@@ -7214,7 +7215,7 @@ The old code will stop working immediately.`)) return;
 
                 html += `
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:15px;">
-                        <button onclick="currentExamSession=null; renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to Portals</button>
+                        <button onclick="currentExamSession=null; renderFeed();" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to Portals</button>
                     </div>
                 `;
                 
@@ -8467,7 +8468,7 @@ Your classmates and quizzes will remain intact, and your role will be changed to
 
             let html = `
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <button onclick="openExclusiveDevMenu(null)" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
+                    <button onclick="openExclusiveDevMenu(null)" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
                         <button onclick="openExclusiveDevMenu('sections')" style="background:${activeDevMenu === 'sections' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'sections' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Sections</button>
                         <button onclick="fetchRegisteredSchoolsList().then(() => openExclusiveDevMenu('schools'))" style="background:${activeDevMenu === 'schools' ? 'var(--border-color)' : '#222'}; color:${activeDevMenu === 'schools' ? '#111' : '#fff'}; border:1px solid var(--border-color); padding:5px 10px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">Dev Schools</button>
