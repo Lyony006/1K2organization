@@ -29,15 +29,15 @@
         }
 
         [data-theme="white"] {
-            --bg-color:#fff;
+            --bg-color:transparent;
             --bg-image: url('bg-white.jpg');
             --card-bg: #c4c4c4;
             --timer-bg:#111111;
             --timer-text:#D1A954;            
-            --text-dark: #111111;
+            --text-dark: #d9d9d9;
             --text:#111111;
-            --accent: #F2F0EA;
-            --border-color: #D1A954;
+            --accent: #292929;
+            --border-color: #B67200;
             --btn-bg: #7A4E2D;
             --std-cnt: #7A4E2D;            
             --annc-bg: #d9d9d9;
@@ -52,7 +52,7 @@
             --timer-text:#D1A954;            
             --text-dark: #111111;
             --text:#fff;
-            --accent: #D1A954;
+            --accent: #fff;
             --border-color: #fff;
             --btn-bg: #111111;
             --std-cnt: transparent;            
@@ -64,7 +64,7 @@
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background-color: var(--bg-color);
-            background-image: linear-gradient(rgba(0, 0, 0, 0.40), rgba(0, 0, 0, 0.35)), var(--bg-image);
+            background-image: linear-gradient(rgba(0, 0, 0, 0.10), rgba(0, 0, 0, 0.20)), var(--bg-image);
             background-size: cover;
             background-position: center;
             background-repeat: no-repeat;
@@ -136,7 +136,6 @@
             align-items: center;
             gap: 15px;
             margin-bottom: 30px;
-            border-left: 2px solid var(--accent);
             padding-left: 15px;
         }
 
@@ -167,8 +166,8 @@
         .theme-selector-box {
             width: 85%;
             margin-bottom: 20px;
-            background: rgba(0, 0, 0, 0.4);
-            backdrop-filter: blur(1px);
+            background: white(0, 0, 0, 0.4);
+            backdrop-filter: blur(5px);
             border: 2px solid var(--border-color);
             padding: 12px 15px;
             border-radius: 80px;
@@ -204,7 +203,7 @@
             border-radius: 25px;
             text-align: center;
             box-sizing: border-box;
-            background: rgba(0, 0, 0, 0.35);
+            background: white(0, 0, 0, 0.35);
             backdrop-filter: blur(6px);
         }
 
@@ -248,8 +247,7 @@
 
         .sidebar {
             width: 260px;
-            background-color: rgba(0, 0, 0, 0.75);
-            backdrop-filter: blur(10px);
+            backdrop-filter: blur(5px);
             border-right: 2px solid var(--border-color);
             display: flex;
             flex-direction: column;
@@ -262,8 +260,9 @@
             display: flex;
             align-items: center;
             gap: 10px;
-            padding: 0 20px 20px 20px;
-            border-bottom: 1px solid #333;
+            background:blur(40px);
+            padding:20px 20px;
+            border-bottom: 1px solid #292929;
             margin-bottom: 20px;
         }
 
@@ -937,7 +936,7 @@
             font-size: 16px;
             font-weight: bold;
             letter-spacing: 0.5px;
-            color: var(--accent);
+            color: white;
             max-width: 320px;
             line-height: 1.5;
             animation: pulseLoading 1.5s infinite alternate;
@@ -1024,7 +1023,7 @@
         }
 
         .registry-card {
-            background: #141414;
+            background:var(--std-cnt);
             color: #fff;
             border: 1px solid var(--border-color);
             border-radius: 10px;
@@ -1240,7 +1239,7 @@
         <div class="main-content">
             <div id="post-box" class="admin-post-box hidden">
                 <div class="post-box-header-row" onclick="togglePostBoxCollapse()">
-                    <h4 style="margin: 0; color: #fff; font-size: 14px;" id="post-box-heading">Publish New Data / Link</h4>
+                    <h4 style="margin: 0; color: var(--accent); font-size: 14px;" id="post-box-heading">Publish New Data / Link</h4>
                     <button class="collapse-toggle-btn" id="collapse-icon-btn">▲ Collapse</button>
                 </div>
 
@@ -1433,10 +1432,10 @@
                 for (let i = 0; i < 4; i++) {
                     suffix += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
                 }
-                const candidate = `SEC-${suffix}`;
+                const candidate = `SEC${suffix}`;
                 if (!used.has(candidate)) return candidate;
             }
-            return `SEC-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+            return `SEC${Date.now().toString(36).slice(-4).toUpperCase()}`;
         }
 
         function rerollAutoSectionCode(inputId) {
@@ -1569,7 +1568,7 @@
                 matches.forEach(s => {
                     const item = document.createElement('div');
                     item.style.cssText = 'padding:8px 10px; font-size:12px; color:#fff; cursor:pointer; border-bottom:1px solid #2c2c2c;';
-                    item.textContent = '🏫 ' + s.name;
+                    item.textContent = '' + s.name;
                     item.dataset.school = s.name;
                     // Use mousedown + preventDefault so blur never swallows the click
                     item.addEventListener('mousedown', (e) => {
@@ -6701,8 +6700,8 @@ The old code will stop working immediately.`)) return;
                                     <strong>Q${st.num}.</strong> ${escapeHtml(st.text)}
                                 </span>
                                 <span style="font-size:11.5px; font-weight:bold; white-space:nowrap; display:flex; gap:8px;">
-                                    <span style="color:#a3e635;">✓ ${st.correctCount} right (${correctPct}%)</span>
-                                    <span style="color:#ff6b6b;">✕ ${st.wrongCount} wrong (${wrongPct}%)</span>
+                                    <span style="color:#a3e635;">✓ ${st.correctCount} (${correctPct}%)</span>
+                                    <span style="color:#ff6b6b;">✕ ${st.wrongCount} (${wrongPct}%)</span>
                                 </span>
                             </div>
                             <div style="width:100%; height:7px; background:#222; border-radius:4px; overflow:hidden; display:flex;">
@@ -6715,7 +6714,7 @@ The old code will stop working immediately.`)) return;
 
                 panelEl.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <strong style="color:var(--accent); font-size:13px;">📊 Question Accuracy Analysis (${subsWithDetails}/${totalStudents} submissions with details)</strong>
+                        <strong style="color:var(--accent); font-size:13px;">Question Accuracy Analysis (${subsWithDetails}/${totalStudents} submissions with details)</strong>
                         <button onclick="document.getElementById('quiz-analysis-panel-${key}').classList.add('hidden'); scoreboardAnalysisOpenState['${key}']=false;" style="background:#333; color:#fff; border:none; padding:2px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Close</button>
                     </div>
                     <div style="background:#111; border:1px solid #333; border-radius:6px;">${rowsHtml}</div>
@@ -7276,11 +7275,11 @@ The old code will stop working immediately.`)) return;
                             const maxScoreVal = Math.max(...subs.map(getNumericCorrect));
                             const topScorers = subs.filter(s => getNumericCorrect(s) === maxScoreVal);
                             const topScorerNames = topScorers
-                                .map(s => `${escapeHtml(s.student_name)} (${escapeHtml(getSectionDisplayName(resolveSubmissionSection(s)))} — ${escapeHtml(s.score)})`)
+                                .map(s => `${escapeHtml(s.student_name)} (${escapeHtml(getSectionDisplayName(resolveSubmissionSection(s)))}| ${escapeHtml(s.score)})`)
                                 .join(', ');
 
                             html += `
-                                <div style="background:rgba(209, 169, 84, 0.16); border:1px solid var(--border-color); border-radius:8px; padding:10px 12px; margin-top:10px; font-size:12px; color:#fff;">
+                                <div style="background:#292929; border:1px solid var(--border-color); border-radius:8px; padding:10px 12px; margin-top:10px; font-size:12px; color:#fff;">
                                     <strong style="color:#facc15;">🏆 Highest Score:</strong> ${topScorerNames}
                                 </div>
                             `;
@@ -7817,7 +7816,7 @@ The old code will stop working immediately.`)) return;
             if (celebrationAudio) {
                 celebrationAudio.pause();
             }
-            celebrationAudio = new Audio('celebration-victory.mp3');
+            celebrationAudio = new Audio('victory.mp3');
             celebrationAudio.currentTime = 0;
             celebrationAudio.play().catch(err => {
                 console.log("Celebration audio note:", err);
@@ -8350,7 +8349,7 @@ Your classmates and quizzes will remain intact, and your role will be changed to
                         ${!isCodeLockedFromUrl ? `<button type="button" onclick="verifyAndApplyInviteCodePreview(false)" style="background:var(--btn-bg); color:#fff; border:1px solid var(--border-color); padding:10px 14px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">Verify Code</button>` : ''}
                     </div>
                     <div id="reg-code-status" style="font-size:12px; margin-bottom:14px; padding:8px 10px; background: transparent; border-radius:6px; border:1px solid #333;">
-                        <span style="color:#9b2226;">☛ Issued for Class Mayors and Teachers only.</span>
+                        <span style="color:#64B500;">☛ Issued for Class Mayors and Teachers only.</span>
                     </div>
 
                     <div id="reg-step2-container" class="hidden">
