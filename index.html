@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>1-K2 ORGANIZATION</title>
+    <title>TABLE</title>
 
     <!-- Supabase JS Client CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -151,7 +151,7 @@
         }
 
         .brand-title {
-            font-size: 16px;
+            font-size: 20px;
             font-weight: bold;
             letter-spacing: 1px;
             font-family: Serif;
@@ -160,7 +160,8 @@
         .brand-sub {
             margin-top:1px;
             font-size: 10px;
-            color: #BDBDBD;
+            color: var(--accent);
+            opacity: 0.4;
         }
 
         .theme-selector-box {
@@ -232,7 +233,7 @@
             margin-top: 30px;
             font-size: 12px;
             letter-spacing: 1px;
-            color: #F2F0EA;
+            color: var(--accent);
             text-align: center;
         }
 
@@ -622,9 +623,9 @@
         .close-chat { background: transparent; border: none; font-size: 14px; cursor: pointer; font-weight: bold; color: var(--text-dark); }
         .chat-messages { flex: 1; padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
         .chat-bubble { background-color: #333333; color: #ffffff; padding: 8px 10px; border-radius: 8px; font-size: 12px; max-width: 85%; word-break: break-word; }
-        .chat-bubble.user { background-color: #333333; color: #ffffff; align-self: flex-end; }
-        .chat-input-area { display: flex; padding: 8px; background-color: var(--bg-color); border-top: 1px solid #333; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
-        .chat-input-area input { flex: 1; background: var(--bg-color); border: 1px solid var(--border-color); padding: 6px; color: #ffffff; border-radius: 4px; outline: none; font-size: 12px; }
+        .chat-bubble.user { background-color: var(--annc-bg); color: var(--text); align-self: flex-end; }
+        .chat-input-area { display: flex; padding: 8px; background-color: var(--bg-color); border-top: 1px solid #333; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; } 
+        .chat-input-area input { flex: 1; background: var(--bg-color); border: 2px solid var(--border-color); padding: 6px; color: var(--accent); border-radius: 4px; outline: none; font-size: 12px; }
         .chat-input-area button { background: var(--card-bg); color: var(--text); border: none; padding: 0 10px; margin-left: 6px; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 12px; }
 
         /* --- PERFECT SCORE CELEBRATION OVERLAY --- */
@@ -1090,7 +1091,7 @@
             <input type="text" id="quick-reg-fullname" placeholder="e.g. Juan A. Dela Cruz or Dela Cruz, Juan">
 
             <label style="font-size:11px; color:var(--accent); font-weight:bold;">Student ID Number *</label>
-            <input type="text" id="quick-reg-id" placeholder="e.g. 1399901">
+            <input type="text" id="quick-reg-id" placeholder="e.g. 1234567">
 
             <label style="font-size:11px; color:var(--accent); font-weight:bold;">Section Code / Name *</label>
             <div id="quick-reg-section-pills" style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 6px 0;"></div>
@@ -1197,7 +1198,7 @@
         <div class="brand-header">
             <div class="logo-circle">❉</div>
             <div>
-                <div class="brand-title">BTVTED 1-K2 ORGANIZATION</div>
+                <div class="brand-title">TABLE</div>
                 <div class="brand-sub">ALL RIGHTS RESERVED 2026</div>
             </div>
         </div>
@@ -1225,7 +1226,7 @@
             <div class="sidebar-brand">
                 <div class="sidebar-logo">❉</div>
                 <div style="font-size:13px; font-family:Serif;">
-                    <b>1-K2 ORGANIZATION</b><br>
+                    <b>TABLE</b><br>
                     <span style="color:#aaaaaa; font-size:10px;">DEVELOPED BY YHODA LYONY Y.P.</span>
                 </div>
             </div>
@@ -6334,7 +6335,7 @@ The old code will stop working immediately.`)) return;
                     <details style="margin-top:14px; border-top:1px solid #333; padding-top:10px;">
                         <summary style="cursor:pointer; color:var(--accent); font-size:13px; font-weight:bold;">Bulk Paste Class List (Fast Import)</summary>
                         <p style="font-size:11px; color:#aaa; margin:6px 0;">Format per line: <code>ID Number | Last Name | Full Name | Nickname | Role (optional) | Group (optional)</code></p>
-                        <textarea id="roster-bulk-textarea" rows="4" placeholder="1399901 | Dela Cruz | Dela Cruz, Juan A. | Mr. Juan | group_leader | Group 1" style="width:100%; padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box; margin-bottom:8px;"></textarea>
+                        <textarea id="roster-bulk-textarea" rows="4" placeholder="1234567 | Dela Cruz | Dela Cruz, Juan A. | Mr. Juan | group_leader | Group 1" style="width:100%; padding:8px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; box-sizing:border-box; margin-bottom:8px;"></textarea>
                         <button onclick="bulkImportStudentsToSection()" style="background:#1b4332; color:#fff; border:none; padding:8px 14px; border-radius:4px; font-weight:bold; cursor:pointer;">Import List</button>
                     </details>
                 </div>
@@ -6515,7 +6516,7 @@ The old code will stop working immediately.`)) return;
             const targetId = await showCustomPromptDialog({
                 title: 'Send Message to User',
                 message: 'Enter the recipient Student ID or Teacher ID:',
-                placeholder: 'e.g. 1399901'
+                placeholder: 'e.g. 1234567'
             });
             if (!targetId) return;
 
@@ -7017,11 +7018,11 @@ The old code will stop working immediately.`)) return;
 
                 html += `
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:15px;">
-                        <button onclick="currentExamSession=null; renderFeed();" style="background:#444; color:#fff; border:none; padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to Portals</button>
+                        <button onclick="currentExamSession=null; renderFeed();" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to Portals</button>
                         <button onclick="openSpectatorScoreboard()" style="background:#1d4ed8; color:#fff; border:none; padding:6px 14px; border-radius:4px; font-weight:bold; cursor:pointer;">♖ ${isTeacher ? 'View My Quiz Scores' : 'View Section-Separated Scores'}</button>
                     </div>
                     <div class="author-quescreator" style="max-width:100%; margin-bottom: 25px;">
-                        <h3>✤ ${isTeacher ? 'Teacher Quiz & Access Code Studio' : 'Quiz / Questionnaire Creator'} (${escapeHtml(currentAuthorName)})</h3>
+                        <h3>✤ ${isTeacher ? 'Teacher Quiz Studio' : 'Quiz Studio'} (${escapeHtml(currentAuthorName)})</h3>
                         <input type="text" id="exam-group-label-input" value="${escapeHtml(isTeacher ? 'Subject / Course Quiz' : (officer.group_label || ''))}" placeholder="Subject / Group Label (e.g. Purposive Comm, Group 1)" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-title-input" placeholder="Examination / Quiz Title" style="width:100%; padding:8px; background:#111; color:#fff; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box;">
                         <input type="text" id="exam-pin-input" ${isTeacher ? 'readonly' : ''} placeholder="${isTeacher ? 'Quiz Access Code — Auto-generated on publish (e.g. TCH-4K8M)' : 'Quiz Access Code (optional)'}" style="width:100%; padding:8px; background:${isTeacher ? '#1b1b1b' : '#111'}; color:#a3e635; border:2px solid var(--border-color); margin-bottom:10px; border-radius:4px; box-sizing:border-box; ${isTeacher ? 'cursor:not-allowed;' : ''}">
@@ -8380,7 +8381,7 @@ Your classmates and quizzes will remain intact, and your role will be changed to
                         </div>
 
                         <label style="font-size:12px; color:var(--accent); font-weight:bold;">ID Number *</label>
-                        <input type="text" id="reg-user-id" placeholder="e.g. 1399901">
+                        <input type="text" id="reg-user-id" placeholder="e.g. 1234567">
 
                         <label style="font-size:12px; color:var(--accent); font-weight:bold;">Full Name *</label>
                         <input type="text" id="reg-full-name" placeholder="e.g. Juan A. Dela Cruz or Dela Cruz, Juan A." oninput="handleRegistryNameAutoFill()">
