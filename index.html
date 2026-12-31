@@ -3557,6 +3557,9 @@
 
         function logout() {
             clearAllExamTimers();
+            clearWaitingRoomTimer();
+            prefetchedQuizCache.clear();
+            inflightQuizPrefetchMap.clear();
             isUserAdmin = false;
             activeDevMenu = null;
             devRosterUnlocked = false;
@@ -3844,22 +3847,98 @@
             }
         }
 
+        // --- HIDDEN, DEDUPLICATED LIVE-QUIZ PREFETCH (IN-MEMORY ONLY) ---
+        const prefetchedQuizCache = new Map();
+        const inflightQuizPrefetchMap = new Map();
+        const scheduledQuizPrefetchTimers = new Map();
+
+        function isQuizClosedForStudent(exam, meta = null, studentSection = '') {
+            if (!exam) return true;
+            if (isUserAdmin || (currentExamSession && currentExamSession.identifier === 'ADMIN')) return false;
+            if (exam.is_live === false) return true;
+            const parsed = meta || parseExamMetadata(exam);
+            const sec = studentSection || currentExamSession?.sectionCode || getSavedStudentIdentity()?.sectionCode || '';
+            const liveWin = getEffectiveLiveWindowForSection(parsed, sec);
+            const closeAtMs = (liveWin.enabled && liveWin.closeAtMs > 0) ? liveWin.closeAtMs : (parsed.closeAtMs > 0 ? parsed.closeAtMs : 0);
+            if (closeAtMs > 0 && Date.now() >= closeAtMs) return true;
+            return false;
+        }
+
+        function clearScheduledQuizPrefetch(examTimestamp = null) {
+            if (examTimestamp !== null && examTimestamp !== undefined) {
+                const key = String(examTimestamp);
+                const tId = scheduledQuizPrefetchTimers.get(key);
+                if (tId) {
+                    clearTimeout(tId);
+                    scheduledQuizPrefetchTimers.delete(key);
+                }
+                return;
+            }
+            scheduledQuizPrefetchTimers.forEach(tId => clearTimeout(tId));
+            scheduledQuizPrefetchTimers.clear();
+        }
+
+        function scheduleHiddenLiveQuizPrefetch(exam, openAtMs, studentSection = '') {
+            if (!exam) return;
+            const meta = parseExamMetadata(exam);
+            if (isQuizClosedForStudent(exam, meta, studentSection)) return;
+            const key = String(exam.timestamp);
+            if (prefetchedQuizCache.has(key) || inflightQuizPrefetchMap.has(key) || scheduledQuizPrefetchTimers.has(key)) return;
+
+            const leadWindowMs = 20000;
+            const jitterMs = Math.floor(Math.random() * 4000);
+            const targetTimeMs = (openAtMs > 0) ? (openAtMs - leadWindowMs + jitterMs) : (Date.now() + jitterMs);
+            const delayMs = Math.max(0, targetTimeMs - Date.now());
+
+            const tId = setTimeout(() => {
+                scheduledQuizPrefetchTimers.delete(key);
+                if (isQuizClosedForStudent(exam, meta, studentSection)) return;
+                // Background fetch into in-memory cache only (never rendered in DOM)
+                fetchQuizQuestionsIfNeeded(exam).catch(() => {});
+            }, delayMs);
+            scheduledQuizPrefetchTimers.set(key, tId);
+        }
+
         async function fetchQuizQuestionsIfNeeded(exam) {
             if (!exam) return null;
-            if (Array.isArray(exam.questions) && exam.questions.length > 0) {
-                return exam.questions;
-            }
-            const { data, error } = await supabaseClient
-                .from('posts')
-                .select('questions')
-                .eq('timestamp', exam.timestamp)
-                .maybeSingle();
+            const key = String(exam.timestamp);
 
-            if (!error && data && Array.isArray(data.questions)) {
-                exam.questions = data.questions;
+            if (Array.isArray(exam.questions) && exam.questions.length > 0) {
+                prefetchedQuizCache.set(key, exam.questions);
                 return exam.questions;
             }
-            return [];
+            if (prefetchedQuizCache.has(key)) {
+                const cached = prefetchedQuizCache.get(key);
+                exam.questions = cached;
+                return cached;
+            }
+            if (inflightQuizPrefetchMap.has(key)) {
+                const shared = await inflightQuizPrefetchMap.get(key);
+                if (Array.isArray(shared)) exam.questions = shared;
+                return shared;
+            }
+
+            const fetchPromise = (async () => {
+                const { data, error } = await supabaseClient
+                    .from('posts')
+                    .select('questions')
+                    .eq('timestamp', exam.timestamp)
+                    .maybeSingle();
+
+                if (!error && data && Array.isArray(data.questions)) {
+                    prefetchedQuizCache.set(key, data.questions);
+                    exam.questions = data.questions;
+                    return data.questions;
+                }
+                return [];
+            })();
+
+            inflightQuizPrefetchMap.set(key, fetchPromise);
+            try {
+                return await fetchPromise;
+            } finally {
+                inflightQuizPrefetchMap.delete(key);
+            }
         }
 
         // --- EXAM ALERT STRIKE SUPPRESSION & LOCAL DAY BOUNDS HELPERS ---
@@ -4612,10 +4691,13 @@
                 clearInterval(waitingRoomIntervalId);
                 waitingRoomIntervalId = null;
             }
+            clearScheduledQuizPrefetch();
         }
 
         function startQuizWaitingRoomCountdown(exam, openAtMs, cleanPin) {
             clearWaitingRoomTimer();
+            const stuSec = currentExamSession?.sectionCode || getSavedStudentIdentity()?.sectionCode || '';
+            scheduleHiddenLiveQuizPrefetch(exam, openAtMs, stuSec);
             const update = () => {
                 const diffMs = openAtMs - Date.now();
                 if (diffMs <= 0) {
@@ -4686,16 +4768,23 @@
 
             const stuSec = currentExamSession?.sectionCode || '';
             const liveWin = getEffectiveLiveWindowForSection(meta, stuSec);
-            let effectiveTotalSec = exam.duration_seconds || 0;
+            let effectiveTotalSec = Number(exam.duration_seconds) || 0;
             let sectionCloseAtMs = 0;
 
             if (liveWin.enabled && liveWin.isSectionListed) {
-                effectiveTotalSec = liveWin.durationSeconds > 0 ? liveWin.durationSeconds : 0;
+                effectiveTotalSec = liveWin.durationSeconds > 0 ? liveWin.durationSeconds : (Number(exam.duration_seconds) || 0);
                 if (liveWin.closeAtMs > 0) {
                     sectionCloseAtMs = liveWin.closeAtMs;
-                    const secUntilClose = Math.max(0, Math.ceil((liveWin.closeAtMs - Date.now()) / 1000));
-                    effectiveTotalSec = effectiveTotalSec > 0 ? Math.min(effectiveTotalSec, secUntilClose) : secUntilClose;
+                } else if (meta.closeAtMs > 0) {
+                    sectionCloseAtMs = meta.closeAtMs;
                 }
+            } else if (meta.closeAtMs > 0) {
+                sectionCloseAtMs = meta.closeAtMs;
+            }
+
+            if (sectionCloseAtMs > 0) {
+                const secUntilClose = Math.max(0, Math.ceil((sectionCloseAtMs - Date.now()) / 1000));
+                effectiveTotalSec = effectiveTotalSec > 0 ? Math.min(effectiveTotalSec, secUntilClose) : secUntilClose;
             }
 
             return {
@@ -7493,9 +7582,33 @@ The old code will stop working immediately.`)) return;
                 clearInterval(activeExamTimers[examTimestamp]);
             }
 
+            const examObj = cachedPosts.find(p => Number(p.timestamp) === Number(examTimestamp));
+            const examMeta = examObj ? parseExamMetadata(examObj) : null;
+            const getActiveCloseAtMs = () => {
+                if (activeQuizRuntimeState && activeQuizRuntimeState.sectionCloseAtMs > 0) {
+                    return activeQuizRuntimeState.sectionCloseAtMs;
+                }
+                return (examMeta && examMeta.closeAtMs > 0) ? examMeta.closeAtMs : 0;
+            };
+
             let timeLeft = (activeQuizRuntimeState && activeQuizRuntimeState.totalTimeLeft > 0)
                 ? activeQuizRuntimeState.totalTimeLeft
                 : durationSeconds;
+
+            const initialCloseAtMs = getActiveCloseAtMs();
+            if (initialCloseAtMs > 0) {
+                if (Date.now() >= initialCloseAtMs) {
+                    if (activeQuestionTimers[examTimestamp]) {
+                        clearInterval(activeQuestionTimers[examTimestamp]);
+                        delete activeQuestionTimers[examTimestamp];
+                    }
+                    displayElem.innerText = 'Time Left: 00:00';
+                    setTimeout(() => submitStudentExam(examTimestamp), 0);
+                    return;
+                }
+                const secUntilClose = Math.max(0, Math.ceil((initialCloseAtMs - Date.now()) / 1000));
+                timeLeft = timeLeft > 0 ? Math.min(timeLeft, secUntilClose) : secUntilClose;
+            }
 
             const formatTime = (secs) => {
                 const m = Math.floor(secs / 60).toString().padStart(2, '0');
@@ -7506,7 +7619,13 @@ The old code will stop working immediately.`)) return;
             displayElem.innerText = formatTime(timeLeft);
 
             activeExamTimers[examTimestamp] = setInterval(() => {
-                timeLeft--;
+                const activeCloseAtMs = getActiveCloseAtMs();
+                const hitCloseTime = activeCloseAtMs > 0 && Date.now() >= activeCloseAtMs;
+                timeLeft = hitCloseTime ? 0 : Math.max(0, timeLeft - 1);
+                if (activeCloseAtMs > 0 && !hitCloseTime) {
+                    const secUntilClose = Math.max(0, Math.ceil((activeCloseAtMs - Date.now()) / 1000));
+                    timeLeft = Math.min(timeLeft, secUntilClose);
+                }
                 if (activeQuizRuntimeState) {
                     activeQuizRuntimeState.totalTimeLeft = Math.max(0, timeLeft);
                 }
@@ -7517,7 +7636,7 @@ The old code will stop working immediately.`)) return;
                 }
                 el.innerText = formatTime(Math.max(0, timeLeft));
 
-                if (timeLeft <= 0) {
+                if (timeLeft <= 0 || hitCloseTime) {
                     clearInterval(activeExamTimers[examTimestamp]);
                     delete activeExamTimers[examTimestamp];
                     if (activeQuestionTimers[examTimestamp]) {
