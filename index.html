@@ -61,6 +61,16 @@
             --nav-hover:#30003A;
         }        
 
+        :root, [data-theme="default"] {
+            --bg-image-landscape: url('bg-brown.webp');
+        }
+        [data-theme="white"] {
+            --bg-image-landscape: url('bg-emerald.webp');
+        }
+        [data-theme="purple"] {
+            --bg-image-landscape: url('bg-imperial.webp');
+        }
+
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background-color: var(--bg-color);
@@ -68,7 +78,7 @@
             background-size: cover;
             background-position: center;
             background-repeat: no-repeat;
-            background-attachment: fixed;
+            background-attachment: scroll;
             color: var(--accent);
             margin: 0;
             padding: 0;
@@ -81,6 +91,19 @@
             -moz-user-select: none;
             -ms-user-select: none;
             user-select: none;
+        }
+
+        /* Landscape / Desktop framing so portrait background images do not lose sharpness */
+        @media (orientation: landscape) and (min-width: 900px) {
+            body {
+                background-image:
+                    radial-gradient(circle at center, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.55) 100%),
+                    linear-gradient(90deg, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0.05) 50%, rgba(0, 0, 0, 0.45) 100%),
+                    var(--bg-image-landscape, var(--bg-image));
+                background-size: cover;
+                background-position: center 25%;
+                background-attachment: scroll;
+            }
         }
 
         .hidden { display: none !important; }
@@ -1022,6 +1045,44 @@
             background: var(--border-color);
             color: #111;
         }
+        .section-search-dropdown {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 100%;
+            margin-top: -10px;
+            max-height: 170px;
+            overflow-y: auto;
+            background: #181818;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            z-index: 9850;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.75);
+        }
+        .section-search-option {
+            padding: 8px 10px;
+            font-size: 12px;
+            color: #fff;
+            cursor: pointer;
+            border-bottom: 1px solid #2c2c2c;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+        .section-search-option:hover {
+            background: rgba(209, 169, 84, 0.18);
+        }
+        .no-mayor-badge {
+            display: inline-block;
+            background: rgba(180, 83, 9, 0.25);
+            color: #fbbf24;
+            border: 1px solid #d97706;
+            padding: 2px 7px;
+            border-radius: 8px;
+            font-size: 10px;
+            font-weight: bold;
+        }
 
         .registry-card {
             background:var(--std-cnt);
@@ -1094,8 +1155,14 @@
             <input type="text" id="quick-reg-id" placeholder="e.g. 1234567">
 
             <label style="font-size:11px; color:var(--accent); font-weight:bold;">Section Code / Name *</label>
-            <div id="quick-reg-section-pills" style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 6px 0;"></div>
-            <input type="text" id="quick-reg-section" placeholder="Pick a registered section above or type a new one (e.g. BTVTED-1K3)" oninput="onQuickRegSectionTyped(this.value)">
+            <div style="position:relative;">
+                <input type="text" id="quick-reg-section" autocomplete="off"
+                    placeholder="🔍 Search section code/name or type a new one (e.g. BTVTED-1K3)"
+                    onfocus="filterQuickRegSectionDropdown(this.value)"
+                    oninput="onQuickRegSectionTyped(this.value); filterQuickRegSectionDropdown(this.value)">
+                <div id="quick-reg-section-results" class="section-search-dropdown hidden"></div>
+            </div>
+            <div id="quick-reg-section-hint" style="font-size:11px; color:#aaa; margin:-6px 0 10px 0;"></div>
 
             <label style="font-size:11px; color:var(--accent); font-weight:bold;">School / University Name *</label>
             <div style="position:relative;">
@@ -1645,7 +1712,8 @@
             const pairs = [
                 ['quick-reg-school', 'quick-reg-school-results'],
                 ['reg-school-name', 'reg-school-results'],
-                ['teacher-sec-search-input', 'teacher-sec-search-results']
+                ['teacher-sec-search-input', 'teacher-sec-search-results'],
+                ['quick-reg-section', 'quick-reg-section-results']
             ];
             pairs.forEach(([inputId, listId]) => {
                 const inputEl = document.getElementById(inputId);
@@ -1656,29 +1724,188 @@
             });
         });
 
-        function onQuickRegSectionTyped(rawVal) {
-            const norm = normalizeSectionCode(rawVal);
-            const matchedSec = cachedSections.find(s => normalizeSectionCode(s.section_code) === norm || s.section_name.toLowerCase() === rawVal.trim().toLowerCase());
-            const schoolInput = document.getElementById('quick-reg-school');
-            if (matchedSec && matchedSec.school_name && schoolInput && !schoolInput.dataset.userEdited) {
-                schoolInput.value = matchedSec.school_name;
-            }
-            document.querySelectorAll('#quick-reg-section-pills .section-pill-btn').forEach(btn => {
-                btn.classList.toggle('selected', btn.dataset.code === norm);
+        function renderQuickRegSectionDropdown(query) {
+            const listEl = document.getElementById('quick-reg-section-results');
+            if (!listEl) return;
+            const rawQ = String(query || '').trim();
+            const q = rawQ.toLowerCase();
+            const normQ = normalizeSectionCode(rawQ);
+            const activeSecs = cachedSections.filter(s => s && s.section_code && s.section_code !== 'ALL');
+            const matches = activeSecs.filter(s => {
+                if (!q) return true;
+                return String(s.section_code).toLowerCase().includes(q)
+                    || String(s.section_name || '').toLowerCase().includes(q)
+                    || String(s.school_name || '').toLowerCase().includes(q);
             });
+
+            listEl.innerHTML = '';
+            const frag = document.createDocumentFragment();
+
+            matches.slice(0, 20).forEach(s => {
+                const row = document.createElement('div');
+                row.className = 'section-search-option';
+                row.innerHTML = `
+                    <span><strong style="color:#a3e635;">${escapeHtml(s.section_code)}</strong> — ${escapeHtml(s.section_name || s.section_code)}</span>
+                    <span style="font-size:10px; color:#aaa;">${escapeHtml(s.school_name || '')}</span>
+                `;
+                row.addEventListener('mousedown', (e) => {
+                    e.preventDefault();
+                    selectQuickRegSectionOption(s.section_code, s.school_name || '');
+                });
+                frag.appendChild(row);
+            });
+
+            const exactMatch = activeSecs.some(s =>
+                normalizeSectionCode(s.section_code) === normQ || String(s.section_name || '').trim().toLowerCase() === q
+            );
+            if (rawQ && !exactMatch) {
+                const createRow = document.createElement('div');
+                createRow.className = 'section-search-option';
+                createRow.style.background = 'rgba(27, 67, 50, 0.35)';
+                createRow.innerHTML = `
+                    <span style="color:#a3e635; font-weight:bold;">+ Create &amp; use new section: "${escapeHtml(rawQ)}"</span>
+                    <span style="font-size:10px; color:#ddd;">Auto-register</span>
+                `;
+                createRow.addEventListener('mousedown', (e) => {
+                    e.preventDefault();
+                    selectQuickRegSectionOption(rawQ, '', true);
+                });
+                frag.appendChild(createRow);
+            }
+
+            if (frag.childNodes.length === 0) {
+                const emptyDiv = document.createElement('div');
+                emptyDiv.style.cssText = 'padding:8px 10px; font-size:11px; color:#888;';
+                emptyDiv.textContent = 'No registered sections yet — type a section code/name to create one.';
+                frag.appendChild(emptyDiv);
+            }
+
+            listEl.appendChild(frag);
+            listEl.classList.remove('hidden');
         }
 
-        function selectQuickRegSectionPill(secCode, schoolName) {
-            const secInput = document.getElementById('quick-reg-section');
-            const schoolInput = document.getElementById('quick-reg-school');
-            if (secInput) secInput.value = secCode;
-            if (schoolInput && schoolName) {
-                schoolInput.value = schoolName;
-                delete schoolInput.dataset.userEdited;
+        function filterQuickRegSectionDropdown(query) {
+            renderQuickRegSectionDropdown(query);
+            if (cachedSections.length <= 1) {
+                fetchSectionsList().then(() => {
+                    const inputEl = document.getElementById('quick-reg-section');
+                    const listEl = document.getElementById('quick-reg-section-results');
+                    if (inputEl && listEl && !listEl.classList.contains('hidden')) {
+                        renderQuickRegSectionDropdown(inputEl.value);
+                    }
+                });
             }
-            document.querySelectorAll('#quick-reg-section-pills .section-pill-btn').forEach(btn => {
-                btn.classList.toggle('selected', btn.dataset.code === secCode);
+        }
+
+        function selectQuickRegSectionOption(secValue, schoolName, isNew = false) {
+            const secInput = document.getElementById('quick-reg-section');
+            const listEl = document.getElementById('quick-reg-section-results');
+            const hintEl = document.getElementById('quick-reg-section-hint');
+            const schoolInput = document.getElementById('quick-reg-school');
+
+            if (secInput) {
+                secInput.value = secValue;
+                secInput.dataset.selectedCode = normalizeSectionCode(secValue);
+            }
+            if (schoolInput && schoolName && !schoolInput.dataset.userEdited) {
+                schoolInput.value = schoolName;
+            }
+            if (hintEl) {
+                hintEl.innerHTML = isNew
+                    ? `<span style="color:#a3e635;">New section "${escapeHtml(normalizeSectionCode(secValue))}" will be created upon registration.</span>`
+                    : `<span style="color:#d1a954;">Selected registered section: ${escapeHtml(secValue)}</span>`;
+            }
+            if (listEl) listEl.classList.add('hidden');
+        }
+
+        function onQuickRegSectionTyped(rawVal) {
+            const trimmed = String(rawVal || '').trim();
+            const norm = normalizeSectionCode(trimmed);
+            const matchedSec = cachedSections.find(s =>
+                normalizeSectionCode(s.section_code) === norm
+                || String(s.section_name || '').trim().toLowerCase() === trimmed.toLowerCase()
+            );
+            const schoolInput = document.getElementById('quick-reg-school');
+            const hintEl = document.getElementById('quick-reg-section-hint');
+
+            if (matchedSec) {
+                if (schoolInput && matchedSec.school_name && !schoolInput.dataset.userEdited) {
+                    schoolInput.value = matchedSec.school_name;
+                }
+                if (hintEl) {
+                    hintEl.innerHTML = `<span style="color:#d1a954;">Matched section: ${escapeHtml(matchedSec.section_code)} (${escapeHtml(matchedSec.section_name || '')})</span>`;
+                }
+            } else if (hintEl) {
+                hintEl.innerHTML = trimmed
+                    ? `<span style="color:#a3e635;">Not in suggestions — will auto-create "${escapeHtml(norm)}" if submitted.</span>`
+                    : '';
+            }
+        }
+
+        async function checkStudentRegistrationDuplicates(fullName, studentId, targetSectionCode) {
+            const normTargetSec = normalizeSectionCode(targetSectionCode);
+            const cleanId = String(studentId || '').trim();
+            const candidates = [];
+
+            try {
+                const { data: byId } = await supabaseClient
+                    .from('students')
+                    .select('student_id, section_code, school_name, last_name, full_name, nickname, role')
+                    .eq('student_id', cleanId)
+                    .limit(20);
+                if (Array.isArray(byId)) candidates.push(...byId);
+            } catch (_) {}
+
+            try {
+                const nameMatches = await lookupStudentMatchesByInput(fullName);
+                if (Array.isArray(nameMatches)) candidates.push(...nameMatches);
+            } catch (_) {}
+
+            const deduped = new Map();
+            candidates.forEach(row => {
+                if (!row) return;
+                const key = `${String(row.student_id || '').trim().toLowerCase()}|${normalizeSectionCode(row.section_code)}`;
+                if (!deduped.has(key)) deduped.set(key, row);
             });
+            const existingRows = Array.from(deduped.values());
+
+            const exactRegistered = existingRows.find(row =>
+                String(row.student_id || '').trim().toLowerCase() === cleanId.toLowerCase()
+                && doesStudentNameMatch(row, fullName)
+            );
+            if (exactRegistered) {
+                return {
+                    blocked: true,
+                    code: 'ALREADY_REGISTERED',
+                    message: "Registry denied: you're name is already registered."
+                };
+            }
+
+            const sameNameDifferentSection = existingRows.find(row =>
+                doesStudentNameMatch(row, fullName)
+                && normalizeSectionCode(row.section_code) !== normTargetSec
+            );
+            if (sameNameDifferentSection) {
+                return {
+                    blocked: true,
+                    code: 'CROSS_SECTION_DUPLICATE',
+                    message: `Registry denied: "${sameNameDifferentSection.full_name}" is already registered under section ${sameNameDifferentSection.section_code}. Duplicate registration with a different section is blocked.`
+                };
+            }
+
+            const idTakenByDifferentName = existingRows.find(row =>
+                String(row.student_id || '').trim().toLowerCase() === cleanId.toLowerCase()
+                && !doesStudentNameMatch(row, fullName)
+            );
+            if (idTakenByDifferentName) {
+                return {
+                    blocked: true,
+                    code: 'ID_CONFLICT',
+                    message: `Registry denied: Student ID "${cleanId}" is already registered to another name (${idTakenByDifferentName.full_name}).`
+                };
+            }
+
+            return { blocked: false };
         }
 
         function promptQuickStudentRegistration(quizTitle = "") {
@@ -1689,33 +1916,27 @@
                 const idEl = document.getElementById('quick-reg-id');
                 const secEl = document.getElementById('quick-reg-section');
                 const schoolEl = document.getElementById('quick-reg-school');
-                const pillsContainer = document.getElementById('quick-reg-section-pills');
+                const listEl = document.getElementById('quick-reg-section-results');
+                const hintEl = document.getElementById('quick-reg-section-hint');
                 const cancelBtn = document.getElementById('quick-reg-cancel');
                 const submitBtn = document.getElementById('quick-reg-submit');
 
                 subEl.innerText = quizTitle
-                    ? `Your name is not yet registered. Complete your profile below to enter "${quizTitle}". Pick a registered section button or type a new one to auto-create it.`
-                    : `Register your details to enter the quiz. Pick a registered section button or type a new one to auto-create it.`;
+                    ? `Your name is not yet registered. Complete your profile below to enter "${quizTitle}". Search a registered section or type a new one to auto-create it.`
+                    : `Register your details to enter the quiz. Search a registered section or type a new one to auto-create it.`;
 
                 nameEl.value = '';
                 idEl.value = '';
                 secEl.value = '';
+                delete secEl.dataset.selectedCode;
                 schoolEl.value = '';
                 delete schoolEl.dataset.userEdited;
+                if (listEl) listEl.classList.add('hidden');
+                if (hintEl) hintEl.innerHTML = '';
                 fetchRegisteredSchoolsList();
 
-                const activeSecs = cachedSections.filter(s => s.section_code && s.section_code !== 'ALL');
-                if (activeSecs.length > 0) {
-                    pillsContainer.innerHTML = activeSecs.map(s => `
-                        <button type="button" class="section-pill-btn" data-code="${escapeHtml(s.section_code)}" data-school="${escapeHtml(s.school_name || '')}" onclick="selectQuickRegSectionPill(this.dataset.code, this.dataset.school)">
-                            ${escapeHtml(s.section_code)}${s.school_name ? ' · ' + escapeHtml(s.school_name) : ''}
-                        </button>
-                    `).join('');
-                } else {
-                    pillsContainer.innerHTML = `<span style="font-size:11px; color:#888;">No sections listed yet — type your section below to register it automatically.</span>`;
-                }
-
                 const cleanup = (result) => {
+                    if (listEl) listEl.classList.add('hidden');
                     modal.classList.add('hidden');
                     cancelBtn.onclick = null;
                     submitBtn.onclick = null;
@@ -1723,7 +1944,7 @@
                 };
 
                 cancelBtn.onclick = () => cleanup(null);
-                submitBtn.onclick = () => {
+                submitBtn.onclick = async () => {
                     const fullName = nameEl.value.trim();
                     const studentId = idEl.value.trim();
                     const rawSec = secEl.value.trim();
@@ -1733,6 +1954,20 @@
                         alert("Please fill in your Full Name, ID Number, Section, and School Name.");
                         return;
                     }
+
+                    const normSec = normalizeSectionCode(rawSec);
+                    const matchedSec = cachedSections.find(s =>
+                        normalizeSectionCode(s.section_code) === normSec
+                        || String(s.section_name || '').trim().toLowerCase() === rawSec.toLowerCase()
+                    );
+                    const targetSecCode = matchedSec ? matchedSec.section_code : normSec;
+
+                    const dupCheck = await checkStudentRegistrationDuplicates(fullName, studentId, targetSecCode);
+                    if (dupCheck.blocked) {
+                        alert(dupCheck.message);
+                        return;
+                    }
+
                     cleanup({ fullName, studentId, rawSec, schoolName });
                 };
 
@@ -4199,6 +4434,12 @@
                             }
                         }
 
+                        const dupCheck = await checkStudentRegistrationDuplicates(regInput.fullName, cleanId, finalSectionCode);
+                        if (dupCheck.blocked) {
+                            alert(dupCheck.message);
+                            return true;
+                        }
+
                         const newStudentPayload = {
                             student_id: cleanId,
                             section_code: finalSectionCode,
@@ -6083,6 +6324,172 @@ The old code will stop working immediately.`)) return;
             }
         }
 
+        // --- SECTION RENAME (9-MONTH MAYOR COOLDOWN / UNLIMITED DEV) & EDIT SECTION CODE (DEV) ---
+        function getSectionRenameMetaKey(sectionCode) {
+            return `1k2_sec_rename_meta_${normalizeSectionCode(sectionCode)}`;
+        }
+
+        function getSectionRenameMeta(sectionCode) {
+            const norm = normalizeSectionCode(sectionCode);
+            try {
+                const raw = localStorage.getItem(getSectionRenameMetaKey(norm));
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    return {
+                        createdAtMs: Number(parsed.createdAtMs) || Date.now(),
+                        renameCount: Number(parsed.renameCount) || 0,
+                        lastRenamedAtMs: Number(parsed.lastRenamedAtMs) || 0
+                    };
+                }
+            } catch (_) {}
+            return { createdAtMs: 0, renameCount: 0, lastRenamedAtMs: 0 };
+        }
+
+        function saveSectionRenameMeta(sectionCode, meta) {
+            try {
+                localStorage.setItem(getSectionRenameMetaKey(sectionCode), JSON.stringify(meta));
+            } catch (_) {}
+        }
+
+        function addCalendarMonthsClamped(baseMs, monthsToAdd) {
+            const d = new Date(baseMs || Date.now());
+            const targetMonth = d.getMonth() + monthsToAdd;
+            const year = d.getFullYear() + Math.floor(targetMonth / 12);
+            const month = ((targetMonth % 12) + 12) % 12;
+            const maxDay = new Date(year, month + 1, 0).getDate();
+            const day = Math.min(d.getDate(), maxDay);
+            return new Date(year, month, day, d.getHours(), d.getMinutes(), d.getSeconds()).getTime();
+        }
+
+        function getMayorSectionRenameEligibility(sectionCode) {
+            const meta = getSectionRenameMeta(sectionCode);
+            if (meta.renameCount <= 0 || !meta.lastRenamedAtMs) {
+                return { allowed: true, isFreeFirst: true, nextEligibleMs: 0, meta };
+            }
+            const nextEligibleMs = addCalendarMonthsClamped(meta.lastRenamedAtMs, 9);
+            const allowed = Date.now() >= nextEligibleMs;
+            return { allowed, isFreeFirst: false, nextEligibleMs, meta };
+        }
+
+        function sectionHasMayor(sectionCode) {
+            const norm = normalizeSectionCode(sectionCode);
+            return cachedSectionStudents.some(st =>
+                st && st.role === 'mayor' && normalizeSectionCode(st.section_code) === norm
+            );
+        }
+
+        async function renameSectionName(sectionCode, currentName) {
+            const isMayor = Boolean(currentOfficerSession && currentOfficerSession.role === 'mayor');
+            const normCode = normalizeSectionCode(sectionCode);
+            if (!isUserAdmin && (!isMayor || normalizeSectionCode(currentOfficerSession.section_code) !== normCode)) {
+                alert("Unauthorized: Only this section's Mayor or the Developer can rename this section.");
+                return;
+            }
+
+            if (!isUserAdmin) {
+                const elig = getMayorSectionRenameEligibility(normCode);
+                if (!elig.allowed) {
+                    const nextDateStr = new Date(elig.nextEligibleMs).toLocaleDateString();
+                    alert(`Rename Cooldown Active:
+
+Section Mayors can only rename their section once every 9 months. Next eligible rename date: ${nextDateStr}.`);
+                    return;
+                }
+            }
+
+            const newName = await showCustomPromptDialog({
+                title: isUserAdmin ? "Rename Section (Developer - Unlimited)" : "Rename Section (Mayor)",
+                message: isUserAdmin
+                    ? `Enter the new section name for ${normCode}:`
+                    : `Enter the new section name for ${normCode}. Your first rename is free; after that, renames are allowed once every 9 months.`,
+                placeholder: "New Section Name...",
+                defaultValue: currentName || normCode
+            });
+            if (!newName || newName.trim() === String(currentName || '').trim()) return;
+
+            await runGuardedAsyncAction(`rename_sec_${normCode}`, async () => {
+                const cleanName = newName.trim();
+                const { error } = await supabaseClient
+                    .from('sections')
+                    .update({ section_name: cleanName })
+                    .eq('section_code', normCode);
+
+                if (error) {
+                    alert("Failed to rename section: " + error.message);
+                    return;
+                }
+
+                const secObj = cachedSections.find(s => normalizeSectionCode(s.section_code) === normCode);
+                if (secObj) secObj.section_name = cleanName;
+
+                if (!isUserAdmin) {
+                    const prev = getSectionRenameMeta(normCode);
+                    saveSectionRenameMeta(normCode, {
+                        createdAtMs: prev.createdAtMs || Date.now(),
+                        renameCount: (prev.renameCount || 0) + 1,
+                        lastRenamedAtMs: Date.now()
+                    });
+                }
+
+                alert(`Section ${normCode} renamed to "${cleanName}".`);
+                renderFeed();
+            }, { overlayMessage: "Renaming section..." });
+        }
+
+        async function editSectionCode(oldSectionCode) {
+            if (!isUserAdmin) {
+                alert("Unauthorized: Only the Developer can edit a section code.");
+                return;
+            }
+            const oldCode = normalizeSectionCode(oldSectionCode);
+            const rawNewCode = await showCustomPromptDialog({
+                title: "Edit Section Code (Developer)",
+                message: `Enter the new Section Code to replace "${oldCode}". Related students, posts, and submissions will also be updated.`,
+                placeholder: "e.g. BTVTED-1K3",
+                defaultValue: oldCode
+            });
+            if (!rawNewCode) return;
+            const newCode = normalizeSectionCode(rawNewCode);
+            if (!newCode || newCode === oldCode) return;
+
+            await runGuardedAsyncAction(`edit_sec_code_${oldCode}`, async () => {
+                const existingSec = cachedSections.find(s => s.section_code === oldCode);
+                const { error: insErr } = await supabaseClient
+                    .from('sections')
+                    .upsert({
+                        section_code: newCode,
+                        section_name: existingSec?.section_name || newCode.replace('-', ' '),
+                        school_name: existingSec?.school_name || '',
+                        is_active: true
+                    }, { onConflict: 'section_code' });
+
+                if (insErr) {
+                    alert("Failed to create updated section code: " + insErr.message);
+                    return;
+                }
+
+                await Promise.all([
+                    supabaseClient.from('students').update({ section_code: newCode }).eq('section_code', oldCode),
+                    supabaseClient.from('posts').update({ section_code: newCode }).eq('section_code', oldCode),
+                    supabaseClient.from('submissions').update({ section_code: newCode }).eq('section_code', oldCode)
+                ]);
+
+                await supabaseClient.from('sections').delete().eq('section_code', oldCode);
+
+                // Carry over rename metadata to new code
+                const prevMeta = getSectionRenameMeta(oldCode);
+                if (prevMeta.createdAtMs || prevMeta.renameCount || prevMeta.lastRenamedAtMs) {
+                    saveSectionRenameMeta(newCode, prevMeta);
+                }
+
+                await fetchSectionsList();
+                await fetchStudentsForScope('ALL');
+                if (activeSectionWorkspaceFilter === oldCode) activeSectionWorkspaceFilter = newCode;
+                alert(`Section code updated from ${oldCode} to ${newCode}.`);
+                renderFeed();
+            }, { overlayMessage: `Updating section code ${oldCode} → ${newCode}...` });
+        }
+
         async function deleteRegisteredSection(sectionCode, sectionName) {
             if (!isUserAdmin) {
                 alert("Unauthorized: Only the Developer can delete registered sections.");
@@ -6392,6 +6799,20 @@ The old code will stop working immediately.`)) return;
                     <button onclick="switchNavTabToCategory('GC'); renderFeed();" style="background:var(--bg-color); color:var(--accent); border:2px solid var(--border-color); padding:6px 12px; border-radius:4px; cursor:pointer;">⬅ Back to E-QUIZ</button>
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
                         ${effectiveFilter !== 'ALL' && (isUserAdmin || (currentOfficerSession && currentOfficerSession.role === 'mayor')) ? `
+                            ${(() => {
+                                const secObj = cachedSections.find(s => normalizeSectionCode(s.section_code) === normalizeSectionCode(effectiveFilter));
+                                const secName = secObj?.section_name || effectiveFilter;
+                                if (isUserAdmin) {
+                                    return `<button onclick="renameSectionName('${escapeHtml(effectiveFilter)}', '${escapeHtml(secName)}')" style="background:#2a9d8f; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">✎ Rename Section (Unlimited)</button>
+                                            <button onclick="editSectionCode('${escapeHtml(effectiveFilter)}')" style="background:#4f46e5; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">✎ Edit Section Code</button>`;
+                                }
+                                const elig = getMayorSectionRenameEligibility(effectiveFilter);
+                                const nextDateStr = elig.nextEligibleMs ? new Date(elig.nextEligibleMs).toLocaleDateString() : '';
+                                const label = elig.allowed
+                                    ? (elig.isFreeFirst ? '✎ Rename Section (Free)' : '✎ Rename Section')
+                                    : `Rename Locked (Next: ${nextDateStr})`;
+                                return `<button ${elig.allowed ? '' : 'disabled'} title="${elig.allowed ? 'Free first rename; next rename every 9 months' : 'Next rename eligible on ' + nextDateStr}" onclick="renameSectionName('${escapeHtml(effectiveFilter)}', '${escapeHtml(secName)}')" style="background:${elig.allowed ? '#2a9d8f' : '#444'}; color:${elig.allowed ? '#fff' : '#aaa'}; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:${elig.allowed ? 'pointer' : 'not-allowed'}; font-size:12px;">${escapeHtml(label)}</button>`;
+                            })()}
                             <button onclick="transferSectionLeadership('${escapeHtml(effectiveFilter)}')" style="background:#1d4ed8; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">⇄ Transfer Leadership</button>
                             ${!isUserAdmin ? `<button onclick="abandonOrDeleteSectionAsMayor('${escapeHtml(effectiveFilter)}', 'abandon')" style="background:#b45309; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Abandon Section</button>` : ''}
                             ${isUserAdmin ? `<button onclick="abandonOrDeleteSectionAsMayor('${escapeHtml(effectiveFilter)}', 'delete')" style="background:#9b2226; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">Delete Section</button>` : ''}
