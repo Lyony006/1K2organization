@@ -25,7 +25,8 @@
             --std-cnt: transparent;
             --annc-bg: #D5B78B;
             --annc-meta: #222;
-            --nav-hover:#111111;            
+            --nav-hover:#111111;
+            --cnt:#111;
         }
 
         [data-theme="white"] {
@@ -39,9 +40,10 @@
             --accent: #292929;
             --border-color: #B67200;
             --btn-bg: #7A4E2D;
-            --std-cnt: #B67200;            
+            --std-cnt: #B08968;            
             --annc-bg: #d9d9d9;
             --annc-meta: #222;
+            --cnt:#B08968;
         }
 
         [data-theme="purple"] {
@@ -59,16 +61,17 @@
             --annc-bg:  transparent;
             --annc-meta: #fff;
             --nav-hover:#30003A;
+            --cnt: transparent;
         }        
 
         :root, [data-theme="default"] {
-            --bg-image-landscape: url('bg-brown.webp');
+            --bg-image-landscape: url('bg-defaultlnd.jpg');
         }
         [data-theme="white"] {
-            --bg-image-landscape: url('bg-emerald.webp');
+            --bg-image-landscape: url('bg-whitelnd.jpg');
         }
         [data-theme="purple"] {
-            --bg-image-landscape: url('bg-imperial.webp');
+            --bg-image-landscape: url('bg-purplelnd.jpg');
         }
 
         body {
@@ -94,10 +97,9 @@
         }
 
         /* Landscape / Desktop framing so portrait background images do not lose sharpness */
-        @media (orientation: landscape) and (min-width: 900px) {
+        @media (orientation: landscape) and (min-width: 700px) {
             body {
                 background-image:
-                    radial-gradient(circle at center, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.55) 100%),
                     linear-gradient(90deg, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0.05) 50%, rgba(0, 0, 0, 0.45) 100%),
                     var(--bg-image-landscape, var(--bg-image));
                 background-size: cover;
@@ -443,7 +445,7 @@
         .exam-gate-container-s input, .exam-gate-container-s select, .exam-gate-container input {
             width: 100%;
             padding: 10px;
-            background: var(--bg-color);
+            background: var(--text-dark);
             color: var(--accent);
             border: 1px solid var(--border-color);
             border-radius: 6px;
@@ -1107,7 +1109,7 @@
         }
 
         .section-score-group {
-            background: #141414;
+            background: var(--cnt);
             border: 1px solid var(--border-color);
             border-radius: 8px;
             padding: 12px;
@@ -1294,7 +1296,7 @@
                 <div class="sidebar-logo">❉</div>
                 <div style="font-size:13px; font-family:Serif;">
                     <b>TABLE</b><br>
-                    <span style="color:#aaaaaa; font-size:10px;">DEVELOPED BY YHODA LYONY Y.P.</span>
+                    <span style="color:var(--accent); font-size:10px;">DEVELOPED BY YHODA LYONY Y.P.</span>
                 </div>
             </div>
             <div class="nav-item" onclick="filterCategory('GC', this)">✤ E-QUIZ</div>            
@@ -7225,7 +7227,7 @@ Section Mayors can only rename their section once every 9 months. Next eligible 
 
                 panelEl.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <strong style="color:var(--accent); font-size:13px;">Question Accuracy Analysis (${subsWithDetails}/${totalStudents} submissions with details)</strong>
+                        <strong style="color:#fff; font-size:13px;">Question Accuracy Analysis (${subsWithDetails}/${totalStudents} submissions with details)</strong>
                         <button onclick="document.getElementById('quiz-analysis-panel-${key}').classList.add('hidden'); scoreboardAnalysisOpenState['${key}']=false;" style="background:#333; color:#fff; border:none; padding:2px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Close</button>
                     </div>
                     <div style="background:#111; border:1px solid #333; border-radius:6px;">${rowsHtml}</div>
@@ -7840,7 +7842,7 @@ Section Mayors can only rename their section once every 9 months. Next eligible 
                                         }
                                     } else {
                                         absentBannerHtml += `
-                                            <div style="background:rgba(255,255,255,0.04); border:1px solid #333; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-size:11px; color:#999;">
+                                            <div style="background:rgba(255,255,255,0.04); border:1px solid #333; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-size:11px; color:var(--accent);">
                                                 No daily attendance log recorded by the Class Mayor for ${escapeHtml(dKey)}.
                                             </div>
                                         `;
@@ -7856,7 +7858,7 @@ Section Mayors can only rename their section once every 9 months. Next eligible 
                                         ${absentBannerHtml}
                                         <div style="overflow-x:auto;">
                                             <table style="width:100%; border-collapse:collapse; font-size:13px; color:#fff;">
-                                                <tr style="background:#222; color:var(--accent); text-align:left;">
+                                                <tr style="background:var(--text-dark); color:var(--accent); text-align:left;">
                                                     <th style="padding:8px;">ID No.</th>
                                                     <th style="padding:8px;">Name</th>
                                                     <th style="padding:8px;">Score</th>
@@ -8881,7 +8883,7 @@ Your classmates and quizzes will remain intact, and your role will be changed to
                     ✤ Class Mayor & Teacher Registration
                 </h3>
                 <div class="registry-card">
-                    <p style="font-size:12px; color:#ccc; margin-top:0; margin-bottom:14px; line-height:1.5;">
+                    <p style="font-size:12px; color:var(--text); margin-top:0; margin-bottom:14px; line-height:1.5;">
                         Enter the <strong>Registry Invite Code</strong> issued by the Developer to unlock your registration form.
                     </p>
 
